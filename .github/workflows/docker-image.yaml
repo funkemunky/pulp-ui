@@ -21,7 +21,7 @@ env:
 jobs:
   test:
     name: Clippy & Tests
-    runs-on: x86-scale
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         env:
@@ -63,10 +63,10 @@ jobs:
         include:
           - platform: linux/amd64
             arch: amd64
-            runner: x86-scale
+            runner: ubuntu-latest
           - platform: linux/arm64
             arch: arm64
-            runner: arm-scale
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
         env:
@@ -125,7 +125,7 @@ jobs:
     name: Create Multi-Arch Manifest
     needs: [build]
     if: github.event_name != 'pull_request'
-    runs-on: x86-scale
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
