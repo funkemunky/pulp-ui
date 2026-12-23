@@ -4,13 +4,11 @@ on:
   push:
     branches:
       - main
-      - master
     tags:
       - "v*"
   pull_request:
     branches:
       - main
-      - master
   workflow_dispatch:
 
 concurrency:
@@ -26,7 +24,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          AUTH_HEADER=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.${{ github.server_url }}/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+            -c protocol.version=2 \
+            fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --force FETCH_HEAD
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -61,7 +69,17 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          AUTH_HEADER=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.${{ github.server_url }}/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+            -c protocol.version=2 \
+            fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --force FETCH_HEAD
 
       - name: Set lowercase registry and image name
         run: |
@@ -113,7 +131,17 @@ jobs:
       packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}.git"
+          AUTH_HEADER=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.${{ github.server_url }}/.extraheader=AUTHORIZATION: basic ${AUTH_HEADER}" \
+            -c protocol.version=2 \
+            fetch --no-tags --depth=1 origin "${{ github.ref }}"
+          git checkout --force FETCH_HEAD
 
       - name: Set lowercase registry and image name
         run: |
