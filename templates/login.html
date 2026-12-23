@@ -28,6 +28,10 @@
         Browse, search, and administer Docker/OCI, APT, Cargo, Maven, RPM, PyPI, NPM, Ansible, and raw repositories in Pulp 3.
       </p>
 
+      {% if let Some(msg) = notice %}
+      <div class="alert alert-success">{{ msg }}</div>
+      {% endif %}
+
       {% if let Some(err) = error %}
       <div class="alert alert-error">{{ err }}</div>
       {% endif %}
@@ -38,7 +42,19 @@
       </a>
       {% endif %}
 
-      {% if oidc_enabled && basic_enabled %}
+      {% if let Some(proxy_url) = proxy_login_url %}
+        {% if oidc_enabled %}
+        <a href="{{ proxy_url }}" class="btn btn-secondary btn-block" style="margin-top:8px;">
+          Sign in via Reverse Proxy SSO
+        </a>
+        {% else %}
+        <a href="{{ proxy_url }}" class="btn btn-oidc btn-block">
+          Sign in with SSO
+        </a>
+        {% endif %}
+      {% endif %}
+
+      {% if (oidc_enabled || proxy_login_url.is_some()) && basic_enabled %}
       <div class="divider"><span>or sign in with Pulp credentials</span></div>
       {% endif %}
 

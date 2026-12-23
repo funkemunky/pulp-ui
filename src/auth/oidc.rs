@@ -411,6 +411,10 @@ impl OidcManager {
     }
 
     pub async fn end_session_url(&self, id_token_hint: Option<&str>) -> Option<String> {
+        if !self.is_enabled() {
+            return None;
+        }
+        let _ = self.ensure_discovered().await;
         let guard = self.discovered.read().await;
         let oidc = guard.as_ref()?;
         let endpoint = oidc.end_session_endpoint.as_ref()?;

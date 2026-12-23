@@ -964,6 +964,7 @@ async fn oidc_discovery(State(s): State<Arc<MockOidcState>>) -> Json<Value> {
         "authorization_endpoint": format!("{}/auth", s.issuer),
         "token_endpoint": format!("{}/token", s.issuer),
         "jwks_uri": format!("{}/jwks.json", s.issuer),
+        "end_session_endpoint": format!("{}/logout", s.issuer),
         "response_types_supported": ["code"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": ["RS256"],
@@ -2104,7 +2105,11 @@ async fn test_security_realms_and_auth_settings_ui() {
     let (pulp_url, _pulp_state) = start_mock_pulp().await;
     let (oidc_issuer, _oidc_state) = start_mock_oidc().await;
     let cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
-    let (app, state) = build_test_app(cfg).await;
+    let (app, state) = build_test_app(cfg.clone()).await;
+    // Simulate a second Kubernetes replica sharing the same DB with a freshly primed cache (< 5s old).
+    let state_b = AppState::new(Arc::new(cfg), state.store.clone()).unwrap();
+    state_b.load_runtime_settings().await.unwrap();
+    let app_b = build_router(state_b);
     let (admin_cookie, admin_csrf) = login_and_get_cookie_csrf(&app, &state).await;
 
     // 1. GET /system?section=security renders all 5 realms and form controls
@@ -2251,12 +2256,8 @@ async fn test_security_realms_and_auth_settings_ui() {
         "Secret must be encrypted in app_settings"
     );
 
-    // Verify live OIDC discovery test succeeds
-    let test_body = serde_urlencoded::to_string([
-        ("_csrf", admin_csrf.as_str()),
-        ("oidc_issuer_url", oidc_issuer.as_str()),
-    ])
-    .unwrap();
+    // Verify live OIDC discovery test succeeds inline via HTMX without page reload/redirect
+    let test_body = serde_urlencoded::to_string([("oidc_issuer_url", oidc_issuer.as_str())]).unwrap();
     let r = app
         .clone()
         .oneshot(
@@ -2264,18 +2265,59 @@ async fn test_security_realms_and_auth_settings_ui() {
                 .method("POST")
                 .uri("/system/security/oidc/test")
                 .header(COOKIE, &admin_cookie)
+                .header("hx-request", "true")
+                .header("x-csrf-token", &admin_csrf)
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(test_body))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(r.status(), StatusCode::SEE_OTHER);
-    let loc = r.headers().get(LOCATION).unwrap().to_str().unwrap();
-    assert!(loc.contains("discovery%20succeeded"), "Expected OIDC discovery success, got {loc}");
+    assert_eq!(r.status(), StatusCode::OK);
+    let test_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(test_html.contains("alert-success"), "Expected alert-success, got: {test_html}");
+    assert!(test_html.contains("OIDC discovery succeeded"));
+
+    // Invalid/empty issuer URL returns inline alert-error via HTMX without clearing form
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/security/oidc/test")
+                .header(COOKIE, &admin_cookie)
+                .header("hx-request", "true")
+                .header("x-csrf-token", &admin_csrf)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("oidc_issuer_url="))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let err_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(err_html.contains("alert-error"), "Expected alert-error, got: {err_html}");
 
     // Verify /login immediately displays custom OIDC button without restart
-    let r = app
+    // AND verify replica B (whose cache was primed <5s ago) immediately renders newly saved values.
+    let r = app_b
+        .clone()
+        .oneshot(
+            Request::get("/system?section=security")
+                .header(COOKIE, &admin_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let replica_sec_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(replica_sec_html.contains("Database Override Active"));
+    assert!(replica_sec_html.contains("live-client"));
+    assert!(replica_sec_html.contains(&oidc_issuer));
+    assert!(replica_sec_html.contains("Sign in with Live Mock SSO"));
+
+    let r = app_b
         .clone()
         .oneshot(Request::get("/login").body(Body::empty()).unwrap())
         .await
@@ -2419,4 +2461,174 @@ async fn test_security_realms_and_auth_settings_ui() {
         .unwrap();
     let login_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(!login_html.contains("Sign in with Live Mock SSO"));
+}
+
+#[tokio::test]
+async fn test_logout_clears_sessions_and_prevents_relogin_loop() {
+    let (pulp_url, _pulp_state) = start_mock_pulp().await;
+    let (oidc_issuer, _oidc_state) = start_mock_oidc().await;
+
+    // 1. Proxy SSO logout normalizes `/oauth2/sign_out?rd=/` -> `rd=/login?logged_out=1`,
+    //    deletes the DB session, and clears pulp_ui_session + Pulp sessionid/csrftoken cookies.
+    let mut cfg = Config::test_default(pulp_url.clone(), "http://pulp-ui.test:8080".into());
+    cfg.auth_trust_proxy_headers = true;
+    cfg.auth_proxy_logout_url = Some("/oauth2/sign_out?rd=/".into());
+    let (app, state) = build_test_app(cfg.clone()).await;
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header("Remote-User", "dawson")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let cookie_pair = r
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let sid = cookie_pair.split_once('=').unwrap().1.to_string();
+    let sess = state.store.get_session(&sid).await.unwrap().unwrap();
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/logout")
+                .header(COOKIE, format!("{cookie_pair}; _pulp_oidc=proxy-tok"))
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={}", urlencoding::encode(&sess.csrf_token))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        r.headers().get(LOCATION).unwrap().to_str().unwrap(),
+        "/oauth2/sign_out?rd=%2Flogin%3Flogged_out%3D1"
+    );
+    assert!(state.store.get_session(&sid).await.unwrap().is_none());
+
+    let set_cookies: Vec<String> = r
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    assert!(set_cookies.iter().any(|c| c.starts_with("pulp_ui_session=;") || c.starts_with("pulp_ui_session=; ") || c.contains("pulp_ui_session=;")));
+    assert!(set_cookies.iter().any(|c| c.contains("sessionid=;")));
+    assert!(set_cookies.iter().any(|c| c.contains("csrftoken=;")));
+    // Do NOT clear `_pulp_oidc` locally when delegating to `/oauth2/sign_out`, so oauth2-proxy clears it.
+    assert!(!set_cookies.iter().any(|c| c.starts_with("_pulp_oidc=")));
+
+    // 2. GET /login?logged_out=1 renders signed-out notice and proxy SSO button without auto-login
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/login?logged_out=1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let login_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(login_html.contains("You have been signed out."));
+    assert!(login_html.contains("/oauth2/start?rd=%2F"));
+
+    // 3. Basic login session ALSO clears proxy session via normalized proxy logout when trusted proxy is enabled
+    let (basic_cookie, basic_csrf) = login_and_get_cookie_csrf(&app, &state).await;
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/logout")
+                .header(COOKIE, &basic_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={}", urlencoding::encode(&basic_csrf))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        r.headers().get(LOCATION).unwrap().to_str().unwrap(),
+        "/oauth2/sign_out?rd=%2Flogin%3Flogged_out%3D1"
+    );
+
+    // 4. Stale/deleted `pulp_ui_session` cookie on `GET /` redirects to `/login` AND clears the stale cookie
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header(COOKIE, "pulp_ui_session=deleted-or-expired-id")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(r.headers().get(LOCATION).unwrap(), "/login");
+    let stale_set_cookie = r.headers().get(SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(stale_set_cookie.contains("pulp_ui_session=;"));
+
+    // 5. Cold-replica OIDC session logout discovers `end_session_endpoint`, redirects with id_token_hint,
+    //    and proactively clears incoming `_pulp_oidc*` cookies.
+    let mut oidc_cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    oidc_cfg.oidc_enabled = true;
+    oidc_cfg.oidc_issuer_url = Some(oidc_issuer.clone());
+    oidc_cfg.oidc_client_id = Some("pulp-ui-test".into());
+    oidc_cfg.oidc_client_secret = Some("secret".into());
+    let (cold_app, cold_state) = build_test_app(oidc_cfg).await;
+
+    let oidc_sess = pulp_ui::auth::create_user_session(
+        &cold_state,
+        "alice".to_string(),
+        None,
+        None,
+        false,
+        "oidc",
+        None,
+        Some("raw-id-token-hint".to_string()),
+    )
+    .await
+    .unwrap();
+    let r = cold_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/logout")
+                .header(
+                    COOKIE,
+                    format!("pulp_ui_session={}; _pulp_oidc=stale-proxy-cookie", oidc_sess.id),
+                )
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={}", urlencoding::encode(&oidc_sess.csrf_token))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let loc = r.headers().get(LOCATION).unwrap().to_str().unwrap();
+    assert!(loc.starts_with(&format!("{oidc_issuer}/logout?")), "Expected IdP end_session_endpoint, got {loc}");
+    assert!(loc.contains("id_token_hint=raw-id-token-hint"));
+    assert!(loc.contains("post_logout_redirect_uri=http%3A%2F%2Fpulp-ui.test%3A8080%2Flogin"));
+    let oidc_clear_cookies: Vec<String> = r
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    assert!(oidc_clear_cookies.iter().any(|c| c.contains("_pulp_oidc=;")));
 }

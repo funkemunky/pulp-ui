@@ -227,9 +227,18 @@
             </label>
           </div>
           <div class="form-group" style="text-align:right;">
-            <button type="submit" formaction="/system/security/oidc/test" formnovalidate class="btn btn-secondary btn-sm">Test OIDC Discovery</button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              hx-post="/system/security/oidc/test"
+              hx-include="#sec-oidc-issuer"
+              hx-target="#nx-oidc-test-result"
+              hx-swap="innerHTML"
+              hx-disabled-elt="this"
+            >Test OIDC Discovery</button>
           </div>
         </div>
+        <div id="nx-oidc-test-result" style="margin-top:10px;" aria-live="polite"></div>
       </div>
     </div>
 
@@ -282,7 +291,7 @@
           </div>
           <div class="form-group">
             <label for="sec-proxy-logout">Proxy Logout URL <span class="xs muted">(optional)</span></label>
-            <input id="sec-proxy-logout" type="text" name="auth_proxy_logout_url" value="{{ security.auth_proxy_logout_url }}" placeholder="/oauth2/sign_out">
+            <input id="sec-proxy-logout" type="text" name="auth_proxy_logout_url" value="{{ security.auth_proxy_logout_url }}" placeholder="/oauth2/sign_out?rd=%2Flogin">
           </div>
         </div>
       </div>

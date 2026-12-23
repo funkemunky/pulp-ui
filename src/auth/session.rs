@@ -70,14 +70,34 @@ pub fn build_session_cookie(state: &AppState, session_id: String) -> Cookie<'sta
 }
 
 pub fn build_clear_session_cookie(state: &AppState) -> Cookie<'static> {
+    build_clear_named_cookie(state, SESSION_COOKIE_NAME.to_string(), true)
+}
+
+pub fn build_clear_named_cookie(state: &AppState, name: String, http_only: bool) -> Cookie<'static> {
     let sec = state.security.current();
-    Cookie::build((SESSION_COOKIE_NAME, ""))
+    Cookie::build((name, ""))
         .path("/")
-        .http_only(true)
+        .http_only(http_only)
         .same_site(SameSite::Lax)
         .secure(sec.cookie_secure)
         .max_age(TimeDuration::seconds(0))
         .build()
+}
+
+pub fn extract_cookie_names_with_prefixes(headers: &HeaderMap, prefixes: &[&str]) -> Vec<String> {
+    let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for part in cookie_header.split(';') {
+        if let Some((k, _)) = part.trim().split_once('=') {
+            let name = k.trim();
+            if prefixes.iter().any(|p| name.starts_with(p)) && !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -493,11 +513,11 @@ impl FromRequestParts<AppState> for RequireWebUser {
             Ok(Some(user)) => Ok(Self(user)),
             Ok(None) => {
                 let is_htmx = parts.headers.get("hx-request").is_some();
-                if is_htmx {
-                    let mut resp = (axum::http::StatusCode::UNAUTHORIZED, "").into_response();
-                    resp.headers_mut()
+                let mut resp = if is_htmx {
+                    let mut r = (axum::http::StatusCode::UNAUTHORIZED, "").into_response();
+                    r.headers_mut()
                         .insert("hx-redirect", "/login".parse().unwrap());
-                    Err(WebAuthRejection::Redirect(resp))
+                    r
                 } else {
                     let next = parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
                     let location = if next != "/" && next.starts_with('/') && !next.starts_with("//") {
@@ -505,10 +525,15 @@ impl FromRequestParts<AppState> for RequireWebUser {
                     } else {
                         "/login".to_string()
                     };
-                    Err(WebAuthRejection::Redirect(
-                        Redirect::to(&location).into_response(),
-                    ))
+                    Redirect::to(&location).into_response()
+                };
+                if extract_cookie_value(&parts.headers, SESSION_COOKIE_NAME).is_some() {
+                    let clear_str = build_clear_session_cookie(state).to_string();
+                    if let Ok(hv) = HeaderValue::from_str(&clear_str) {
+                        resp.headers_mut().append(SET_COOKIE, hv);
+                    }
                 }
+                Err(WebAuthRejection::Redirect(resp))
             }
             Err(e) => Err(WebAuthRejection::Error(e)),
         }

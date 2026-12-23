@@ -7,8 +7,9 @@ use serde::Deserialize;
 
 use crate::auth::oidc::sanitize_redirect_path;
 use crate::auth::{
-    build_clear_session_cookie, build_session_cookie, create_user_session, load_user_from_session,
-    verify_csrf, RequireWebUser,
+    build_clear_named_cookie, build_clear_session_cookie, build_session_cookie,
+    create_user_session, extract_cookie_names_with_prefixes, load_user_from_session, verify_csrf,
+    EffectiveSecuritySettings, RequireWebUser,
 };
 use crate::db::NewAuditLog;
 use crate::error::AppResult;
@@ -18,9 +19,11 @@ use crate::AppState;
 #[derive(Template)]
 #[template(path = "login.html")]
 struct LoginTemplate {
+    notice: Option<String>,
     error: Option<String>,
     oidc_enabled: bool,
     oidc_button_label: String,
+    proxy_login_url: Option<String>,
     basic_enabled: bool,
     next: String,
     pulp_url: String,
@@ -30,6 +33,7 @@ struct LoginTemplate {
 pub struct LoginQuery {
     pub next: Option<String>,
     pub error: Option<String>,
+    pub logged_out: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -64,16 +68,24 @@ pub async fn login_page(
     headers: HeaderMap,
     Query(q): Query<LoginQuery>,
 ) -> Response {
-    state.security.maybe_refresh(&state.store).await;
+    let _ = state.security.refresh_from_store(&state.store).await;
     let sec = state.security.current();
     if let Ok(Some(_)) = load_user_from_session(&state, &headers).await {
         return Redirect::to("/").into_response();
     }
     let next = sanitize_redirect_path(q.next).unwrap_or_else(|| "/".to_string());
+    let notice = q
+        .logged_out
+        .as_deref()
+        .filter(|v| !v.is_empty())
+        .map(|_| "You have been signed out.".to_string());
+    let proxy_login_url = derive_proxy_login_url(&sec, &next);
     HtmlTemplate(LoginTemplate {
+        notice,
         error: q.error,
         oidc_enabled: sec.oidc_enabled,
         oidc_button_label: sec.oidc_button_label.clone(),
+        proxy_login_url,
         basic_enabled: sec.auth_enable_basic_login,
         next,
         pulp_url: state.config.pulp_url.clone(),
@@ -86,13 +98,17 @@ pub async fn basic_login_submit(
     jar: CookieJar,
     Form(form): Form<BasicLoginForm>,
 ) -> Response {
-    state.security.maybe_refresh(&state.store).await;
+    let _ = state.security.refresh_from_store(&state.store).await;
     let sec = state.security.current();
+    let next = sanitize_redirect_path(form.next).unwrap_or_else(|| "/".to_string());
+    let proxy_login_url = derive_proxy_login_url(&sec, &next);
     if !sec.auth_enable_basic_login {
         return HtmlTemplate(LoginTemplate {
+            notice: None,
             error: Some("Local username/password login is disabled. Use OIDC / SSO.".into()),
             oidc_enabled: sec.oidc_enabled,
             oidc_button_label: sec.oidc_button_label.clone(),
+            proxy_login_url: derive_proxy_login_url(&sec, "/"),
             basic_enabled: false,
             next: "/".to_string(),
             pulp_url: state.config.pulp_url.clone(),
@@ -124,22 +140,26 @@ pub async fn basic_login_submit(
                 })
                 .await;
             return HtmlTemplate(LoginTemplate {
+                notice: None,
                 error: Some("Invalid Pulp username or password.".into()),
                 oidc_enabled: sec.oidc_enabled,
                 oidc_button_label: sec.oidc_button_label.clone(),
+                proxy_login_url,
                 basic_enabled: sec.auth_enable_basic_login,
-                next: sanitize_redirect_path(form.next).unwrap_or_else(|| "/".to_string()),
+                next,
                 pulp_url: state.config.pulp_url.clone(),
             })
             .into_response();
         }
         Err(e) => {
             return HtmlTemplate(LoginTemplate {
+                notice: None,
                 error: Some(format!("Unable to verify credentials against Pulp: {e}")),
                 oidc_enabled: sec.oidc_enabled,
                 oidc_button_label: sec.oidc_button_label.clone(),
+                proxy_login_url,
                 basic_enabled: sec.auth_enable_basic_login,
-                next: sanitize_redirect_path(form.next).unwrap_or_else(|| "/".to_string()),
+                next,
                 pulp_url: state.config.pulp_url.clone(),
             })
             .into_response();
@@ -188,7 +208,6 @@ pub async fn basic_login_submit(
         .await;
 
     let cookie = build_session_cookie(&state, session.id);
-    let next = sanitize_redirect_path(form.next).unwrap_or_else(|| "/".to_string());
     (jar.add(cookie), Redirect::to(&next)).into_response()
 }
 
@@ -196,6 +215,7 @@ pub async fn oidc_login_start(
     State(state): State<AppState>,
     Query(q): Query<LoginQuery>,
 ) -> Response {
+    let _ = state.security.refresh_from_store(&state.store).await;
     if !state.oidc.is_enabled() {
         return Redirect::to("/login?error=OIDC+is+not+enabled+on+this+server").into_response();
     }
@@ -215,6 +235,7 @@ pub async fn oidc_callback(
     jar: CookieJar,
     Query(q): Query<OidcCallbackQuery>,
 ) -> Response {
+    let _ = state.security.refresh_from_store(&state.store).await;
     if let Some(err) = q.error {
         let desc = q.error_description.unwrap_or(err);
         return Redirect::to(&format!("/login?error={}", urlencoding::encode(&desc))).into_response();
@@ -294,16 +315,75 @@ pub async fn oidc_callback(
     (jar.add(cookie), Redirect::to(&redirect_after)).into_response()
 }
 
+pub fn normalize_proxy_logout_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "/login?logged_out=1".to_string();
+    }
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        if let Ok(parsed) = url::Url::parse(&format!("http://local.invalid{trimmed}")) {
+            if parsed.path().eq_ignore_ascii_case("/oauth2/sign_out")
+                || parsed.path().ends_with("/sign_out")
+            {
+                let mut pairs: Vec<(String, String)> = parsed
+                    .query_pairs()
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+                let mut replaced = false;
+                let mut has_rd = false;
+                for (k, v) in &mut pairs {
+                    if k == "rd" {
+                        has_rd = true;
+                        let val = v.trim();
+                        if val.is_empty() || val == "/" {
+                            *v = "/login?logged_out=1".to_string();
+                            replaced = true;
+                        }
+                    }
+                }
+                if !has_rd {
+                    pairs.push(("rd".to_string(), "/login?logged_out=1".to_string()));
+                    replaced = true;
+                }
+                if replaced {
+                    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+                    for (k, v) in pairs {
+                        serializer.append_pair(&k, &v);
+                    }
+                    return format!("{}?{}", parsed.path(), serializer.finish());
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn derive_proxy_login_url(sec: &EffectiveSecuritySettings, next: &str) -> Option<String> {
+    if !sec.auth_trust_proxy_headers {
+        return None;
+    }
+    let logout_url = sec.auth_proxy_logout_url.as_deref()?;
+    if logout_url.starts_with("/oauth2/") || logout_url.contains("/oauth2/sign_out") {
+        Some(format!("/oauth2/start?rd={}", urlencoding::encode(next)))
+    } else {
+        None
+    }
+}
+
 pub async fn logout(
     State(state): State<AppState>,
     RequireWebUser(user): RequireWebUser,
-    jar: CookieJar,
+    mut jar: CookieJar,
     headers: HeaderMap,
     Form(form): Form<LogoutForm>,
 ) -> AppResult<Response> {
     verify_csrf(&user, form._csrf.as_deref(), &headers)?;
 
-    let mut redirect_target = "/login".to_string();
+    let _ = state.security.refresh_from_store(&state.store).await;
+    let sec = state.security.current();
+
+    let mut redirect_target = "/login?logged_out=1".to_string();
+    let mut using_proxy_logout = false;
     if user.auth_source == "oidc" {
         if let Some(end_url) = state
             .oidc
@@ -311,11 +391,16 @@ pub async fn logout(
             .await
         {
             redirect_target = end_url;
+        } else if sec.auth_trust_proxy_headers {
+            if let Some(ref proxy_logout) = sec.auth_proxy_logout_url {
+                redirect_target = normalize_proxy_logout_url(proxy_logout);
+                using_proxy_logout = true;
+            }
         }
-    } else if user.auth_source == "proxy" {
-        let sec = state.security.current();
+    } else if user.auth_source == "proxy" || sec.auth_trust_proxy_headers {
         if let Some(ref proxy_logout) = sec.auth_proxy_logout_url {
-            redirect_target = proxy_logout.clone();
+            redirect_target = normalize_proxy_logout_url(proxy_logout);
+            using_proxy_logout = true;
         }
     }
 
@@ -335,8 +420,20 @@ pub async fn logout(
         })
         .await;
 
-    let clear_cookie = build_clear_session_cookie(&state);
-    Ok((jar.add(clear_cookie), Redirect::to(&redirect_target)).into_response())
+    jar = jar
+        .add(build_clear_session_cookie(&state))
+        .add(build_clear_named_cookie(&state, "sessionid".to_string(), true))
+        .add(build_clear_named_cookie(&state, "csrftoken".to_string(), false));
+
+    // When not redirecting through oauth2-proxy's sign_out endpoint, proactively clear any
+    // reverse-proxy session cookies so returning to `/` will not silently re-authenticate.
+    if !using_proxy_logout {
+        for name in extract_cookie_names_with_prefixes(&headers, &["_pulp_oidc", "_oauth2_proxy"]) {
+            jar = jar.add(build_clear_named_cookie(&state, name, true));
+        }
+    }
+
+    Ok((jar, Redirect::to(&redirect_target)).into_response())
 }
 
 pub async fn switch_domain(

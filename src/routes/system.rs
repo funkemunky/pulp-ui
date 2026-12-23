@@ -1,7 +1,7 @@
 use askama::Template;
 use axum::extract::{Form, Query, State};
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -272,7 +272,9 @@ async fn render_system(
     api_result: Option<String>,
     api_path: String,
 ) -> Response {
-    state.security.maybe_refresh(&state.store).await;
+    if let Err(e) = state.security.refresh_from_store(&state.store).await {
+        tracing::warn!(error = %e, "Failed refreshing security settings before rendering /system");
+    }
     let active_nav = match section {
         "guards" => "system_guards",
         "security" => "system_security",
@@ -480,6 +482,7 @@ pub async fn update_security_settings(
         }
     }
 
+    let _ = state.security.refresh_from_store(&state.store).await;
     let current = state.security.current();
 
     let oidc_issuer_url =
@@ -650,17 +653,48 @@ pub async fn test_oidc_discovery(
     }
     verify_csrf(&user, form._csrf.as_deref(), &headers)?;
 
-    let issuer = clean_opt(form.oidc_issuer_url)
-        .or_else(|| state.security.current().oidc_issuer_url.clone())
-        .unwrap_or_default();
+    let is_htmx = headers.get("hx-request").is_some();
+    let issuer = match form.oidc_issuer_url {
+        Some(raw) => raw.trim().to_string(),
+        None => {
+            let _ = state.security.refresh_from_store(&state.store).await;
+            state
+                .security
+                .current()
+                .oidc_issuer_url
+                .clone()
+                .unwrap_or_default()
+        }
+    };
 
     match state.oidc.test_discovery(&issuer).await {
-        Ok(msg) => Ok(Redirect::to(&format!(
-            "/system?section=security&msg={}",
-            urlencoding::encode(&msg)
-        ))
-        .into_response()),
-        Err(e) => Ok(security_error_redirect(&e.public_message())),
+        Ok(msg) => {
+            if is_htmx {
+                Ok(Html(format!(
+                    r#"<div class="alert alert-success" style="margin-bottom:0;">{}</div>"#,
+                    html_escape(&msg)
+                ))
+                .into_response())
+            } else {
+                Ok(Redirect::to(&format!(
+                    "/system?section=security&msg={}",
+                    urlencoding::encode(&msg)
+                ))
+                .into_response())
+            }
+        }
+        Err(e) => {
+            let msg = e.public_message();
+            if is_htmx {
+                Ok(Html(format!(
+                    r#"<div class="alert alert-error" style="margin-bottom:0;">{}</div>"#,
+                    html_escape(&msg)
+                ))
+                .into_response())
+            } else {
+                Ok(security_error_redirect(&msg))
+            }
+        }
     }
 }
 
@@ -847,4 +881,19 @@ fn security_error_redirect(msg: &str) -> Response {
         urlencoding::encode(msg)
     ))
     .into_response()
+}
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
 }

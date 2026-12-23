@@ -10,7 +10,8 @@ pub use api_keys::{
 };
 pub use oidc::{OidcManager, OidcUserIdentity};
 pub use session::{
-    build_clear_session_cookie, build_session_cookie, create_user_session, extract_bearer_token,
+    build_clear_named_cookie, build_clear_session_cookie, build_session_cookie,
+    create_user_session, extract_bearer_token, extract_cookie_names_with_prefixes,
     extract_x_api_key, load_user_from_session, parse_basic_auth, resolve_api_caller, verify_csrf,
     AuthenticatedUser, RequireApiAuth, RequireWebUser, SESSION_COOKIE_NAME,
 };
