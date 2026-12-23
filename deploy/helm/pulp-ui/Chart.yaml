@@ -1,0 +1,17 @@
+apiVersion: v2
+name: pulp-ui
+description: Rust web UI and authentication middleware for Pulp 3 (all repo types, OIDC, API keys, Docker Registry V2)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - pulp
+  - docker-registry
+  - oci
+  - apt
+  - cargo
+  - maven
+  - rpm
+  - pypi
+  - oidc
+  - rust

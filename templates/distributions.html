@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Distributions{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/repositories">Administration</a>
+  <span>/</span>
+  <span>Distributions</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>Distributions</h1>
+    <p>Expose repositories or publications via HTTP base paths and container registry namespaces.</p>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h2>Active Distributions ({{ distributions.len() }})</h2></div>
+    {% if distributions.is_empty() %}
+    <div class="empty-state">No distributions configured yet.</div>
+    {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Type</th><th>Name</th><th>Base Path</th><th>Visibility</th><th>URL</th><th></th></tr></thead>
+        <tbody>
+          {% for d in distributions %}
+          <tr>
+            <td><span class="badge badge-{{ d.plugin_color }}">{{ d.plugin_badge }}</span></td>
+            <td><strong>{{ d.name }}</strong><div class="mono xs muted">{{ d.flavor }}</div></td>
+            <td class="mono xs">{{ d.base_path }}</td>
+            <td>
+              {% if d.is_private %}<span class="badge badge-amber">private</span>
+              {% else %}<span class="badge state-online">public</span>{% endif %}
+            </td>
+            <td>
+              {% if d.plugin_id == "container" %}
+              <button type="button" class="btn btn-secondary btn-xs" data-url-modal data-url-modal-title="{{ d.name }}" data-url-modal-url="{{ nav.docker_host }}/{{ d.base_path }}">Copy</button>
+              {% else if !d.base_url.is_empty() %}
+              <button type="button" class="btn btn-secondary btn-xs" data-url-modal data-url-modal-title="{{ d.name }}" data-url-modal-url="{{ d.base_url }}">Copy</button>
+              {% else %}
+              <button type="button" class="btn btn-secondary btn-xs" data-url-modal data-url-modal-title="{{ d.name }}" data-url-modal-url="{{ nav.public_url }}/pulp/content/{{ d.base_path }}/">Copy</button>
+              {% endif %}
+            </td>
+            <td>
+              <form method="post" action="/resources/delete" class="inline-form" onsubmit="return confirm('Delete distribution {{ d.name }}?');">
+                <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+                <input type="hidden" name="href" value="{{ d.pulp_href }}">
+                <input type="hidden" name="return_to" value="/distributions">
+                <button type="submit" class="btn btn-danger btn-xs">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>Create Distribution</h2></div>
+    <div class="card-body">
+      <form method="post" action="/distributions">
+        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+        <div class="form-group">
+          <label>Plugin &amp; Flavor</label>
+          <select name="plugin_flavor" required>
+            {% for p in plugins %}
+              {% for df in p.distribution_flavors %}
+              <option value="{{ p.id }}::{{ df }}">[{{ p.short_badge }}] {{ p.display_name }} ({{ df }})</option>
+              {% endfor %}
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>Name</label><input type="text" name="name" placeholder="team-app" required></div>
+          <div class="form-group"><label>Base Path</label><input type="text" name="base_path" placeholder="team/app" required></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>Target Kind</label>
+            <select name="target_kind">
+              <option value="repository">Repository (Direct / Auto)</option>
+              <option value="publication">Publication (Pinned Snapshot)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Target Href</label>
+            <input type="text" name="target_href" list="dist-targets" placeholder="/pulp/api/v3/..." required>
+            <datalist id="dist-targets">
+              {% for r in repos %}<option value="{{ r.pulp_href }}">[Repo {{ r.plugin_badge }}] {{ r.name }}</option>{% endfor %}
+              {% for pub in publications %}<option value="{{ pub.pulp_href }}">[Pub {{ pub.plugin_badge }}] {{ pub.id }}</option>{% endfor %}
+            </datalist>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="checkbox-row">
+            <input type="checkbox" name="private">
+            <span>Private (container distributions only — require authentication to pull)</span>
+          </label>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Create Distribution</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

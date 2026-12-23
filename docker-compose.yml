@@ -1,0 +1,80 @@
+services:
+  pulp-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pulp-ui:latest
+    container_name: pulp-ui
+    ports:
+      - "8080:8080"
+    environment:
+      BIND_ADDR: "0.0.0.0:8080"
+      PUBLIC_URL: "http://localhost:8080"
+      DATABASE_URL: "sqlite:///data/pulp-ui.db?mode=rwc"
+      PULP_URL: "http://pulp:80"
+      PULP_AUTH_MODE: "hybrid"
+      PULP_REMOTE_USER_HEADER: "X-Remote-User"
+      PULP_PROXY_SHARED_SECRET_HEADER: "X-Proxy-Secret"
+      PULP_PROXY_SHARED_SECRET: "change-me-shared-proxy-secret"
+      PULP_ADMIN_USERNAME: "admin"
+      PULP_ADMIN_PASSWORD: "password"
+      SESSION_SECRET: "change-me-generate-a-64-char-random-hex-secret-for-production"
+      COOKIE_SECURE: "false"
+      AUTH_ENABLE_BASIC_LOGIN: "true"
+      DOCKER_GATEWAY_ENABLED: "true"
+      DOCKER_SERVICE_NAME: "localhost:8080"
+      DOCKER_TOKEN_MODE: "proxy_pulp"
+      # OIDC settings (enable when running with: docker compose --profile oidc up)
+      OIDC_ENABLED: "${OIDC_ENABLED:-false}"
+      OIDC_ISSUER_URL: "${OIDC_ISSUER_URL:-http://keycloak:8080/realms/pulp}"
+      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-pulp-ui}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-pulp-ui-dev-secret}"
+      OIDC_REDIRECT_URL: "http://localhost:8080/auth/oidc/callback"
+      OIDC_USERNAME_CLAIM: "preferred_username"
+      OIDC_GROUPS_CLAIM: "groups"
+      OIDC_ADMIN_GROUPS: "pulp-admins"
+      OIDC_AUTO_PROVISION_USER: "true"
+    volumes:
+      - pulp_ui_data:/data
+    depends_on:
+      - pulp
+    restart: unless-stopped
+
+  pulp:
+    image: pulp/pulp-minimal:stable
+    container_name: pulp
+    ports:
+      - "8081:80"
+    environment:
+      PULP_DEFAULT_ADMIN_PASSWORD: "password"
+      PULP_CONTENT_ORIGIN: "http://localhost:8080"
+      PULP_TOKEN_SERVER: "http://localhost:8080/token/"
+      PULP_ANSIBLE_API_HOSTNAME: "http://localhost:8080"
+    volumes:
+      - pulp_settings:/etc/pulp
+      - pulp_storage:/var/lib/pulp
+      - pulp_pgsql:/var/lib/pgsql
+      - ./deploy/pulp/settings.py:/etc/pulp/settings.d/99-pulp-ui.py:ro
+    restart: unless-stopped
+
+  # Optional local Keycloak IdP for testing OIDC end-to-end:
+  #   OIDC_ENABLED=true docker compose --profile oidc up
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: pulp-keycloak
+    profiles: ["oidc"]
+    command: ["start-dev", "--import-realm"]
+    ports:
+      - "8180:8080"
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: "admin"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "admin"
+      KC_HOSTNAME: "http://localhost:8180"
+    volumes:
+      - ./deploy/keycloak/pulp-realm.json:/opt/keycloak/data/import/pulp-realm.json:ro
+
+volumes:
+  pulp_ui_data:
+  pulp_settings:
+  pulp_storage:
+  pulp_pgsql:

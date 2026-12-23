@@ -1,0 +1,143 @@
+# AGENTS.md — Architectural Decisions & Progress
+
+Guide for coding agents and contributors working on **pulp-ui**. Keep this file updated whenever a key architectural decision changes or a milestone is completed.
+
+## Project Overview
+
+`pulp-ui` is a 100% Rust web UI and authentication middleware for **Pulp 3** built with **Axum 0.8 + Askama 0.12 + HTMX 2.0.4**. It compiles into a single self-contained binary (`target/release/pulp-ui`, ~22 MB) with templates compiled at build time and static assets (`app.css`, `app.js`, vendored `htmx.min.js`) embedded via `rust-embed`.
+
+Repository layout:
+- `src/config.rs` — env-based configuration (`Config::from_env()`) with redacted `Debug` impl.
+- `src/error.rs` — `AppError` mapping to JSON or HTML error responses.
+- `src/db/` + `migrations/{sqlite,postgres}/` — dual-backend SQLx store (`sessions`, `oidc_auth_states`, `api_keys`, `audit_logs`).
+- `src/auth/` — AES-256-GCM crypto, Argon2id-hashed API keys (`pui_...`), OIDC (PKCE S256 + state + nonce), cookie/Bearer/X-API-Key/Basic session extractors & CSRF verification.
+- `src/pulp/` — upstream auth strategy, built-in + OpenAPI-discovered plugin registry, typed Pulp 3 client, and single/chunked artifact upload engine.
+- `src/proxy/` — streaming Pulp REST API proxy, Docker Registry V2 + `/token/` gateway, and content/Cargo/PyPI proxy.
+- `src/routes/` + `templates/` + `static/` — server-rendered UI, HTMX partials, JSON API key endpoints, health/readiness probes.
+- `deploy/` — Pulp settings fragment, Keycloak dev realm, Kustomize K8s manifests, and Helm chart.
+- `.gitea/workflows/docker-image.yaml` — Gitea Actions CI (clippy, tests, Docker build & push).
+- `tests/integration_test.rs` — end-to-end integration tests with in-process mock Pulp 3 and RS256 mock OIDC servers.
+
+---
+
+## Key Architectural Decisions
+
+1. **Server-rendered Rust UI (`Axum 0.8 + Askama + vendored HTMX`) over WASM SPA**
+   - Avoids WASM toolchain/bundler complexity, keeps builds fast and the Docker image small, supports air-gapped deployments (zero CDN runtime dependencies), and enables native streaming uploads/downloads.
+
+2. **Configurable upstream Pulp auth (`PulpAuthMode` in `src/pulp/auth_strategy.rs`)**
+   - Modes: `hybrid` (default), `remote_user`, `basic`, `service_account`.
+   - In `hybrid`: OIDC sessions and API keys authenticate upstream to Pulp with `PULP_REMOTE_USER_HEADER` (default `X-Remote-User`) plus optional `PULP_PROXY_SHARED_SECRET_HEADER`/`PULP_PROXY_SHARED_SECRET`; Basic-login browser sessions forward AES-256-GCM-encrypted Basic credentials from server-side session storage.
+   - Optional `PULP_ADMIN_USERNAME`/`PULP_ADMIN_PASSWORD` is used for background/admin actions such as OIDC user auto-provisioning (`OIDC_AUTO_PROVISION_USER=true`).
+
+3. **Explicit `Db` enum (`Db::Sqlite` | `Db::Postgres`) with runtime SQLx queries**
+   - Separate `migrations/sqlite/0001_initial.sql` and `migrations/postgres/0001_initial.sql` directories avoid dialect drift (`?` vs `$1`, RFC3339 `TEXT` vs `TIMESTAMPTZ`, `INTEGER` vs `BOOLEAN`).
+   - Runtime `sqlx::query` avoids requiring a live database or `.sqlx` offline cache during `cargo build` or Docker builds.
+   - SQLite is default (single-container / K8s PVC with `Recreate` strategy and `replicaCount: 1`); PostgreSQL enables multi-replica K8s deployments with HPA.
+
+4. **Security & credential invariants**
+   - **API keys (`pui_<8alnum>_<secret>`)**: bound to a Pulp username, stored only as Argon2id hashes, supporting scopes (`api:read`, `api:write`, `docker:pull`, `docker:push`, `content:read`, `content:write`, `*`), expiration, revocation, and audit logging. Placeholder usernames (`_token`, `apikey`, `oauth2`, `pulp-token`, `token`, empty) are accepted when CLI tools pass an API key as HTTP Basic password.
+   - **Sessions**: random session ID in `HttpOnly`, `SameSite=Lax`, configurable `Secure` cookie. Basic passwords stored only encrypted with AES-256-GCM derived from `SESSION_SECRET` via SHA-256 domain separation (`pulp-ui:session-enc:v1:`).
+   - **OIDC**: Authorization Code + PKCE (S256), CSRF `state`, `nonce` verification; state stored in DB (`oidc_auth_states`) for multi-replica compatibility. OIDC HTTP client uses `Policy::none()` redirects to prevent SSRF.
+   - **CSRF**: synchronizer token (`_csrf` hidden form field / `X-CSRF-Token` header set by `static/js/app.js` on HTMX requests), enforced on all cookie-authenticated mutating routes.
+   - **Proxies**: strip incoming `X-Remote-User` / `Remote-User` headers from external callers so identity headers cannot be spoofed; reject path traversal (`..`, `\`, `%2e%2e`, NUL).
+
+5. **Universal Pulp 3 plugin coverage (`src/pulp/plugins.rs`)**
+   - Built-in catalog covers `container` (mirror & push), `deb` (APT), `rust` (Cargo), `maven` (POM/JAR with GAV helper), `rpm`, `python` (PyPI), `npm`, `file`, `ansible`, `gem`, and `ostree`.
+   - Runtime discovery merges `/pulp/api/v3/status/` versions and `/pulp/api/v3/docs/api.json` OpenAPI paths so any additional Pulp plugin installed on the server automatically appears in the UI.
+
+6. **Docker Registry V2 + Token Auth gateway (`src/proxy/docker.rs`)**
+   - `GET /v2/` returns standard `401` with `Docker-Distribution-Api-Version: registry/2.0` and `WWW-Authenticate: Bearer realm="<PUBLIC_URL>/token/",service="<DOCKER_SERVICE_NAME>"`.
+   - `/token/` (`GET` & `POST`) validates `pui_` API keys and Docker scopes (`pull`/`push`/`*`), then proxies to Pulp `/token/` (`proxy_pulp`, default) or signs ES256/RS256 JWTs locally (`local_sign`).
+   - `/v2/{*path}` streams bodies with zero RAM buffering and rewrites both `WWW-Authenticate` `realm="..."` and `Location` header origins (critical for `202 Accepted` on `POST /v2/<repo>/blobs/uploads/`) from `PULP_URL` to `PUBLIC_URL`.
+
+7. **Deployment & CI defaults**
+   - Multi-stage `Dockerfile` (`rust:1-bookworm` -> `debian:bookworm-slim`), non-root user `10001:10001`, read-only-root-friendly (writable `/data` & `/tmp`), built-in `--healthcheck` flag so no `curl`/`wget` is needed.
+   - `docker-compose.yml` wires Pulp 3 (`deploy/pulp/settings.py`) and optional Keycloak (`--profile oidc`, `deploy/keycloak/pulp-realm.json`).
+   - Both Kustomize (`deploy/k8s/`) and Helm (`deploy/helm/pulp-ui/`) target `gitea.funkemunky.cc/funkemunky/pulp-ui` by default.
+   - `.gitea/workflows/docker-image.yaml` runs `clippy` + `cargo test` inside the `rust:1-bookworm` container (installing `nodejs` if absent for JS actions), then builds native multi-arch images via a runner matrix (`ubuntu-latest` for `linux/amd64`, `ubuntu-arm64` for `linux/arm64`) without QEMU using host-networked Buildx (`driver-opts: network=host`), pushes each arch by digest with per-arch registry layer caching (`:buildcache-amd64` / `:buildcache-arm64`), and merges them into a multi-arch OCI manifest list via `docker buildx imagetools create`.
+
+---
+
+## Conventions & Pitfalls for Agents
+
+- **Axum 0.8 route syntax**: always use `{param}` and `{*path}` (not `:param` or `*path`).
+- **Askama 0.12**:
+  - Uses manual `HtmlTemplate<T>` `IntoResponse` wrapper in `src/routes/mod.rs` (no `askama_axum`/`askama_web`).
+  - Avoid comparing `&String` to `String` directly in templates; use `.as_str()` (e.g., `d.as_str() == nav.active_domain.as_str()`).
+  - Avoid complex Rust closures inside templates.
+- **`openidconnect` 4.x**:
+  - Store `Arc<DiscoveredOidc>` inside `RwLock<Option<Arc<DiscoveredOidc>>>` and clone the `Arc` before `.await` calls so no `RwLockReadGuard` is held across awaits or borrows.
+  - Scope `id_token_verifier` inside a short block and `.clone()` verified claims immediately.
+  - Use `openidconnect::reqwest::ClientBuilder` (not top-level `reqwest`) so the client matches `openidconnect`'s re-exported `reqwest` version.
+  - Uses custom `EndSessionMetadata: AdditionalProviderMetadata` for RP-initiated logout (`end_session_endpoint`).
+- **`rustls` crypto provider**: call `rustls::crypto::ring::default_provider().install_default()` (with `#[allow(deprecated)]` until migrating to `aws-lc-rs`) at startup and in tests so `reqwest` + `sqlx` + `openidconnect` do not panic with ambiguous providers.
+- **Pulp 3 plugin path quirks**:
+  - `pulp_python`: `repositories/python/python/` & `remotes/python/python/`, but `publications/python/pypi/` & `distributions/python/pypi/`.
+  - `pulp_deb`: `deb/apt` (and `deb/verbatim` for verbatim publications).
+  - `pulp_rust`: `rust/rust` and `/pulp/api/v3/cargo/tokens/`.
+  - `pulp_container`: both `container/container` and `container/container-push` repo flavors; no separate publications.
+- **Large uploads & streaming**: upload routes override `DefaultBodyLimit::max(max_upload_mb)` and proxy routes use `DefaultBodyLimit::disable()`. Kubernetes Ingress must keep `nginx.ingress.kubernetes.io/proxy-body-size: "0"` and `proxy-request-buffering: "off"`.
+- **Git hygiene**: commit each completed milestone and push to `origin master`. Never commit `target/`, `*.db*`, `.env`, or `__pycache__/`.
+
+---
+
+## Progress & Milestones
+
+### Completed (pushed to `origin/master`)
+- **`1489cc8`** — `Initial commit` (`README.md`)
+- **`6615d75`** — `feat: implement core Rust Pulp 3 middleware, OIDC/API-key auth, Docker V2 gateway, and web UI`
+  - Core crate, dual SQLite/PostgreSQL migrations, crypto/API keys/OIDC/sessions, Pulp client & plugin discovery, chunked uploader, API/Docker V2/content proxies, all UI routes/templates/embedded static assets.
+- **`ed986df`** — `feat(deploy): add Dockerfile, docker-compose dev stack, Kustomize manifests, Helm chart, and README`
+  - Multi-stage `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `deploy/pulp/settings.py`, `deploy/keycloak/pulp-realm.json`, `deploy/k8s/*.yaml`, `deploy/helm/pulp-ui/*`, `README.md`.
+- **`69af8f2`** — `test: add end-to-end integration tests for OIDC, API keys, Docker V2 gateway, and Pulp workflows`
+  - In-process mock Pulp 3 & RS256 mock OIDC tests (`tests/integration_test.rs`), clippy cleanup, removed stray `.pyc`, updated `.gitignore`.
+- **`04ba3fb`** — `ci: add Gitea Actions workflow to test and build/push Docker image`
+  - `.gitea/workflows/docker-image.yaml`, updated K8s/Helm image defaults to `gitea.funkemunky.cc/funkemunky/pulp-ui`, documented CI variables/secrets in `README.md`.
+- **`21a437f`** — `docs: add AGENTS.md tracking key architectural decisions and progress`
+  - Added `AGENTS.md` documenting architectural decisions, conventions, pitfalls, and milestone history.
+- **`68b4827`** — `ci: build multi-arch Docker images natively via ubuntu-latest and ubuntu-latest-arm matrix`
+  - Replaced QEMU multi-arch emulation in `.gitea/workflows/docker-image.yaml` with native `ubuntu-latest` (`linux/amd64`) and `ubuntu-latest-arm` (`linux/arm64`) matrix builds pushing by digest, per-arch build caches, and a `merge` job running `docker buildx imagetools create`.
+- **`f7f6d5f`** — `ci: run test job in rust:1-bookworm container`
+  - Configured the `test` job in `.gitea/workflows/docker-image.yaml` to use `container.image: rust:1-bookworm` (matching `Dockerfile`), ensuring `nodejs` is installed for JS actions and running `rustup component add clippy`.
+- **Latest CI update** — `ci: target ubuntu-arm64 GARM pool and use host-networked Buildx driver`
+  - Updated the ARM64 matrix leg in `.gitea/workflows/docker-image.yaml` from `ubuntu-latest-arm` to `ubuntu-arm64` and added `driver-opts: network=host` to `docker/setup-buildx-action@v3` in `build`. Corresponding GARM fixes in `funkemunkycc-deployments` mount the isolated DinD Unix socket (`/var/run/dind/docker.sock`) into job containers as `/var/run/docker.sock`, size `k8s-arm64` `medium` flavor to `2500m`/`6Gi` requests so it fits 4-OCPU OCI Always Free ARM nodes, and add `ubuntu-latest-arm` as an alias tag in `scripts/configure-garm-gitea.sh`.
+- **`77daeac` / `cba90d3` / `c844805`** — `feat(auth,ci): add trusted proxy SSO, same-origin OIDC redirects, and multi-arch Gitea CI + cluster deploy`
+  - Added same-origin redirect policy (up to 3 hops) in `src/auth/oidc.rs` to support Nextcloud OIDC discovery (`301 -> /index.php/.well-known/openid-configuration`).
+  - Added opt-in trusted reverse-proxy SSO middleware (`AUTH_TRUST_PROXY_HEADERS`) in `src/auth/session.rs`, `src/config.rs`, `src/routes/auth.rs`, and `src/lib.rs`, plus integration test `test_trusted_proxy_sso_headers`.
+  - Updated `.gitea/workflows/docker-image.yaml` to target `ubuntu-latest-arm`, push per-arch tags (`:sha-<short>-{amd64,arm64}`) instead of fragile digest artifacts, add secret/var fallbacks (`REGISTRY_TOKEN || PACKAGE_SECRET || GITEA_TOKEN || GITHUB_TOKEN`), set `apt-get` timeouts/retries, and rotate concurrency group to `-v2`. Set user-level `REGISTRY_TOKEN` Actions secret on Gitea.
+  - Fixed GARM runners in `funkemunkycc-deployments`: excluded `dawsons-mac-mini` and sized `k8s-arm64` `medium` to `1500m`/`4Gi` (`5b108b1`), set `dnsConfig: ndots: "2"` + trailing dot on `.svc.cluster.local:` for Alpine/musl runners (`f5da899`), and lowered DinD MTU from `1280` to `1200` to fit below Flannel-over-Tailscale `1230` pod MTU (`1ee5427`).
+  - Gitea Actions run `2922` (`c844805`) succeeded on all 4 jobs and published multi-arch `gitea.funkemunky.cc/funkemunky/pulp-ui:latest` & `:sha-c844805` (`linux/amd64` + `linux/arm64`, digest `sha256:56286dddd5ac7b40022ab6eb11a2a31945ff677bd33f5e0da7ba2bc2e8e23500`).
+  - Deployed `pulp-ui` into `funkemunky-pulp` via `funkemunkycc-deployments/charts/pulp/` (`2da45f3`, chart `0.2.0`), backed by CNPG `Database/pulp-ui` (`pulp_ui`), `gitea-registry` pull secret, and nginx routing on `pulp-web` (with `oidc_backend.py` guarded by `if "HTTP_X_REMOTE_GROUPS" in request.META:`).
+- **Nexus 3 UI parity overhaul** — `feat(ui): redesign pulp-ui for Sonatype Nexus Repository 3 visual and functional parity`
+  - Added hierarchical content tree builder (`src/pulp/tree.rs`) producing flattened sorted `TreeRow` items (Askama-safe, no template recursion) with Maven GAV path derivation, APT pool paths, Docker tag/manifest trees, and format badges.
+  - Extended `src/pulp/types.rs` and `src/pulp/client.rs` with `storage_used_human()`, `list_repositories_enriched()` (joins distributions & publications; avoids raw internal `127.0.0.1` container `registry_path`), `list_repo_content_paged()`, `search_content()`, `update_repository()`, `get_artifact_by_href()`, and group membership APIs (`get_group`, `list_group_users`, `add_group_user`, `remove_group_user`).
+  - Added new routes: `/browse`, `/browse/{plugin}/{flavor}/{id}`, `/browse/{plugin}/{flavor}/{id}/inspect` (HTMX Asset/Component Inspector with artifact checksum enrichment, container manifest resolution, copyable client snippets, download URL, and delete action; SSRF-safe `/pulp/` href validation), `/search`, `/search/inspect`, `POST /repositories/{plugin}/{flavor}/{id}/update`, and `/groups/{id}` member management.
+  - Enhanced `/repositories/new` (optional one-step distribution creation), `/repositories/{plugin}/{flavor}/{id}?tab=settings` (inline PATCH settings form), `/artifacts/upload` (pre-selected `?plugin=&repo=`), `/artifacts` (storage used KPI & copyable checksums), and `/system?section=...` (focused Nexus admin sections).
+  - Rebuilt `static/css/app.css` and `static/js/app.js` with the Nexus 3 `48px` dark top bar, Browse (cube) / Administration (gear) mode switcher, centered global quick-search (`/` shortcut), Light Nexus Classic default + Dark theme toggle (`localStorage`), collapsible sidebar groups, split-pane Tree Browser + sticky Inspector, Copy URL modal, and toast notifications (zero external CDN dependencies).
+  - Added `unit_content_tree_builder` and `test_nexus_browse_tree_inspector_search_and_admin_features` in `tests/integration_test.rs`.
+
+### Latest Verification Results
+- `cargo clippy --all-targets -- -D warnings`: passed (0 warnings, 0 errors).
+- `cargo test`: 8/8 passed (`unit_content_tree_builder`, `unit_crypto_roundtrip_and_api_keys`, `unit_maven_gav_and_dynamic_plugin_discovery`, `test_health_login_dashboard_and_csrf`, `test_oidc_login_autoprovision_and_remote_user_header`, `test_api_keys_proxy_docker_gateway_and_chunked_upload`, `test_trusted_proxy_sso_headers`, `test_nexus_browse_tree_inspector_search_and_admin_features`).
+- `cargo build --release`: passed (`target/release/pulp-ui`).
+- Gitea Actions run `2922` (`c844805`): 4/4 jobs passed (`Clippy & Tests`, `Build Image (amd64)`, `Build Image (arm64)`, `Create Multi-Arch Manifest`).
+- Live cluster & `https://pulp.funkemunky.cc`: `Database/pulp-ui` applied (`pulp_ui`), `pulp-ui` `/readyz` reports Postgres connected & Pulp reachable, `/login` `200`, `/static/css/app.css` `200`, `/pulp/api/v3/status/` `200`, `/token/` `200`, `/v2/` `401` (`registry/2.0`).
+- YAML/JSON/Python checks & `helm lint deploy/helm/pulp-ui` & `helm lint charts/pulp`: passed (0 failures).
+
+### Pending / Optional Next Verification
+- Run a live `docker build -t pulp-ui:latest .` and smoke test `docker compose --profile oidc up` against real Pulp 3 + Keycloak instances.
+- Cancel orphaned Gitea Actions run `2920` (and pending `2921`) in the Gitea UI if still visible.
+- Optional future improvements: PostgreSQL integration test against a live Postgres container; Helm chart `icon` field (info notice from `helm lint`); migrating `rustls` default provider to `aws-lc-rs` to drop the deprecation allowance; enabling direct Nextcloud OIDC in `pulp-ui` instead of `oauth2-proxy` headers if desired.
+
+---
+
+## Common Dev Commands
+
+```bash
+cargo check --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release
+helm lint deploy/helm/pulp-ui
+```

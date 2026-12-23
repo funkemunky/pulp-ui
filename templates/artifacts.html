@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Blob Stores & Artifacts{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/repositories">Administration</a>
+  <span>/</span>
+  <span>Blob Stores / Artifacts</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>Blob Stores &amp; Artifacts</h1>
+    <p>Content-addressed raw blobs stored in Pulp ({{ total_count }} total · {{ nav.storage_used_human }} used).</p>
+  </div>
+  <div class="header-actions">
+    <form method="post" action="/artifacts/orphans/cleanup" class="inline-form" onsubmit="return confirm('Clean up all orphaned artifacts and content units?');">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <button type="submit" class="btn btn-secondary btn-sm">Compact / Cleanup Orphans</button>
+    </form>
+    <a href="/artifacts/upload" class="btn btn-primary btn-sm">Upload Artifact</a>
+  </div>
+</div>
+
+<div class="stat-grid">
+  <div class="stat-card">
+    <div class="stat-label">Total Artifacts</div>
+    <div class="stat-value">{{ total_count }}</div>
+    <div class="stat-sub">Deduplicated blobs</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Storage Used</div>
+    <div class="stat-value">{{ nav.storage_used_human }}</div>
+    <div class="stat-sub">Backend reported usage</div>
+  </div>
+</div>
+
+<div class="card">
+  <form method="get" action="/artifacts" class="nx-toolbar">
+    <input type="text" name="sha256" value="{{ sha256_filter }}" placeholder="Filter by SHA-256 checksum..." class="mono" style="min-width:340px;">
+    <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+    {% if !sha256_filter.is_empty() %}
+    <a href="/artifacts" class="btn btn-secondary btn-sm">Clear</a>
+    {% endif %}
+  </form>
+
+  {% if artifacts.is_empty() %}
+  <div class="empty-state">No artifacts found.</div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>ID</th><th>SHA-256</th><th>MD5 / SHA-1</th><th>Size</th><th>Created</th><th>Action</th></tr>
+      </thead>
+      <tbody>
+        {% for a in artifacts %}
+        <tr>
+          <td class="mono xs">{{ a.id_str() }}</td>
+          <td class="mono xs">
+            <span class="truncate-hash" title="{{ a.sha256.as_deref().unwrap_or("") }}">{{ a.sha256.as_deref().unwrap_or("—") }}</span>
+            {% if let Some(s) = a.sha256 %}
+            <button type="button" class="btn btn-secondary btn-xs" style="margin-left:4px;" data-copy="{{ s }}">Copy</button>
+            {% endif %}
+          </td>
+          <td class="mono xs muted">
+            {% if let Some(m) = a.md5 %}<div>md5: {{ m }}</div>{% endif %}
+            {% if let Some(s1) = a.sha1 %}<div class="truncate-hash" title="{{ s1 }}">sha1: {{ s1 }}</div>{% endif %}
+          </td>
+          <td class="xs">{{ a.size_human() }}</td>
+          <td class="xs muted">{{ a.pulp_created.as_deref().unwrap_or("—") }}</td>
+          <td>
+            <a class="btn btn-secondary btn-xs" href="{{ a.pulp_href }}" target="_blank">JSON</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

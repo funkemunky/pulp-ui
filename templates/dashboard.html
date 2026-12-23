@@ -1,0 +1,176 @@
+{% extends "base.html" %}
+{% block title %}Welcome{% endblock %}
+{% block content %}
+<div class="nx-welcome-hero">
+  <div>
+    <h1>Welcome to Pulp Repository Manager</h1>
+    <p>Unified package &amp; container registry UI with Nexus-style browsing, multi-facet search, scoped API tokens, and Pulp 3 administration.</p>
+  </div>
+  <form action="/search" method="get" class="nx-hero-search">
+    <input type="search" name="q" placeholder="Quick search artifacts, packages, tags...">
+    <button type="submit" class="btn btn-primary">Search</button>
+  </form>
+</div>
+
+<div class="nx-quick-actions">
+  <a href="/browse" class="nx-quick-card">
+    <div class="nx-quick-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+    </div>
+    <div>
+      <strong>Browse Repositories</strong>
+      <span>Explore tree hierarchy, checksums &amp; copy URLs</span>
+    </div>
+  </a>
+  <a href="/search" class="nx-quick-card">
+    <div class="nx-quick-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    </div>
+    <div>
+      <strong>Component Search</strong>
+      <span>Filter by format, group, name, version or hash</span>
+    </div>
+  </a>
+  <a href="/artifacts/upload" class="nx-quick-card">
+    <div class="nx-quick-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+    </div>
+    <div>
+      <strong>Upload Artifact</strong>
+      <span>Push Maven, APT, RPM, PyPI, Cargo &amp; raw files</span>
+    </div>
+  </a>
+  <a href="/api-keys" class="nx-quick-card">
+    <div class="nx-quick-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777z"/></svg>
+    </div>
+    <div>
+      <strong>User Tokens &amp; Setup</strong>
+      <span>Create scoped keys for Docker &amp; CI/CD clients</span>
+    </div>
+  </a>
+</div>
+
+<div class="stat-grid">
+  <div class="stat-card">
+    <div class="stat-label">Repositories</div>
+    <div class="stat-value">{{ repo_total }}</div>
+    <div class="stat-sub">Across all active plugins</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Artifacts</div>
+    <div class="stat-value">{{ artifact_total }}</div>
+    <div class="stat-sub">Content-addressed blobs</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Blob Storage Used</div>
+    <div class="stat-value">{{ storage_used_human }}</div>
+    <div class="stat-sub">Reported by Pulp status</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Pulp Users</div>
+    <div class="stat-value">{{ user_total }}</div>
+    <div class="stat-sub">RBAC-managed accounts</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">My Active Tokens</div>
+    <div class="stat-value">{{ api_key_total }}</div>
+    <div class="stat-sub">Docker / CLI / CI keys</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Workers / Content</div>
+    <div class="stat-value">{{ worker_count }} / {{ content_app_count }}</div>
+    <div class="stat-sub">
+      DB: {% if db_connected %}OK{% else %}Down{% endif %} ·
+      Redis: {% if redis_connected %}OK{% else %}N/A{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2>Supported Repository &amp; Package Formats</h2>
+    <span class="muted xs">
+      Auth: <span class="mono">{{ pulp_auth_mode }}</span> ·
+      OIDC: {% if oidc_enabled %}On{% else %}Off{% endif %} ·
+      Docker Gateway: {% if docker_gateway_enabled %}On{% else %}Off{% endif %}
+    </span>
+  </div>
+  <div class="plugin-grid">
+    {% for card in plugin_cards %}
+    <a href="/browse?format={{ card.spec.id }}" class="plugin-card {% if !card.spec.installed %}uninstalled{% endif %}">
+      <div class="plugin-card-top">
+        <span class="badge badge-{{ card.spec.color }}">{{ card.spec.short_badge }}</span>
+        <span class="xs muted">
+          {% if card.spec.installed %}
+            {% if let Some(v) = card.spec.version %}v{{ v }}{% else %}installed{% endif %}
+          {% else %}
+            not detected
+          {% endif %}
+        </span>
+      </div>
+      <h4>{{ card.spec.display_name }}</h4>
+      <p>{{ card.spec.description }}</p>
+      <div class="xs muted"><strong>{{ card.repo_count }}</strong> repositories</div>
+    </a>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <h2>Recent Pulp Tasks</h2>
+      <a href="/tasks" class="small">View all →</a>
+    </div>
+    {% if recent_tasks.is_empty() %}
+    <div class="empty-state">No recent tasks found.</div>
+    {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Task</th><th>State</th><th>Created</th></tr>
+        </thead>
+        <tbody>
+          {% for t in recent_tasks %}
+          <tr>
+            <td class="mono xs"><a href="/tasks/{{ t.id_str() }}">{{ t.name.as_deref().unwrap_or("task") }}</a></td>
+            <td><span class="badge state-{{ t.state_str() }}">{{ t.state_str() }}</span></td>
+            <td class="xs muted">{{ t.pulp_created.as_deref().unwrap_or("—") }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2>Recent Middleware Audit</h2>
+      <a href="/system?section=audit" class="small">Full log →</a>
+    </div>
+    {% if recent_audits.is_empty() %}
+    <div class="empty-state">No middleware events recorded yet.</div>
+    {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Actor</th><th>Action</th><th>Resource</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          {% for a in recent_audits %}
+          <tr>
+            <td><strong>{{ a.actor_username }}</strong> <span class="xs muted">({{ a.auth_source }})</span></td>
+            <td class="mono xs">{{ a.action }}</td>
+            <td class="mono xs">{{ a.resource }}</td>
+            <td><span class="badge state-{{ a.status }}">{{ a.status }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

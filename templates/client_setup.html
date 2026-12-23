@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Client & Docker Setup{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/system">Administration</a>
+  <span>/</span>
+  <span>Client &amp; Docker Setup</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>Client &amp; Docker Authentication Setup</h1>
+    <p>Copy-paste snippets to connect Docker, Podman, Cargo, APT, Maven, PyPI, NPM, RPM, and curl through the middleware.</p>
+  </div>
+  <a href="/api-keys" class="btn btn-primary btn-sm">Generate API Key</a>
+</div>
+
+<div class="card">
+  <div class="card-header"><h2>1. Docker &amp; Podman Clients (Registry V2 Gateway)</h2></div>
+  <div class="card-body">
+    <p class="muted small" style="margin-bottom:10px;">
+      Authenticate using your Pulp username (<span class="mono">{{ nav.user.pulp_username }}</span>) and any active API key with <span class="mono">docker:pull</span> / <span class="mono">docker:push</span> scope (or <span class="mono">-u _token</span>). Service name: <span class="mono">{{ docker_service }}</span>.
+    </p>
+    <div class="code-block">docker login {{ nav.docker_host }} -u {{ nav.user.pulp_username }} -p &lt;YOUR_API_KEY&gt;
+docker pull {{ nav.docker_host }}/my-namespace/my-image:latest
+docker tag local-image:v1 {{ nav.docker_host }}/my-namespace/my-image:v1
+docker push {{ nav.docker_host }}/my-namespace/my-image:v1</div>
+    <p class="hint">For local HTTP registries without TLS, add <span class="mono">"insecure-registries": ["{{ nav.docker_host }}"]</span> to <span class="mono">/etc/docker/daemon.json</span>.</p>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h2>2. Pulp REST API / curl / CI</h2></div>
+    <div class="card-body">
+      <div class="code-block">curl -H "Authorization: Bearer &lt;YOUR_API_KEY&gt;" \
+  {{ nav.public_url }}/pulp/api/v3/status/
+
+curl -H "X-API-Key: &lt;YOUR_API_KEY&gt;" \
+  {{ nav.public_url }}/pulp/api/v3/repositories/file/file/</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>3. Rust / Cargo Sparse Registry</h2></div>
+    <div class="card-body">
+      <div class="code-block"># .cargo/config.toml
+[registries.pulp]
+index = "sparse+{{ nav.public_url }}/pulp/cargo/&lt;base_path&gt;/index/"
+
+cargo login --registry pulp &lt;CARGO_TOKEN&gt;
+cargo publish --registry pulp</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>4. Debian / APT</h2></div>
+    <div class="card-body">
+      <div class="code-block"># /etc/apt/sources.list.d/pulp.list
+deb {{ nav.public_url }}/pulp/content/&lt;base_path&gt;/ stable main
+
+# /etc/apt/auth.conf.d/pulp.conf
+machine {{ nav.docker_host }} login {{ nav.user.pulp_username }} password &lt;YOUR_API_KEY&gt;</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>5. Maven (POM / JAR)</h2></div>
+    <div class="card-body">
+      <div class="code-block">&lt;repository&gt;
+  &lt;id&gt;pulp&lt;/id&gt;
+  &lt;url&gt;{{ nav.public_url }}/pulp/content/&lt;base_path&gt;/&lt;/url&gt;
+&lt;/repository&gt;
+
+&lt;!-- ~/.m2/settings.xml --&gt;
+&lt;server&gt;
+  &lt;id&gt;pulp&lt;/id&gt;
+  &lt;username&gt;{{ nav.user.pulp_username }}&lt;/username&gt;
+  &lt;password&gt;&lt;YOUR_API_KEY&gt;&lt;/password&gt;
+&lt;/server&gt;</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>6. Python / pip &amp; uv</h2></div>
+    <div class="card-body">
+      <div class="code-block">pip install --index-url \
+  {{ nav.public_url }}/pypi/&lt;base_path&gt;/simple/ &lt;package&gt;</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>7. NPM / Yarn</h2></div>
+    <div class="card-body">
+      <div class="code-block">npm config set registry {{ nav.public_url }}/pulp/content/&lt;base_path&gt;/</div>
+    </div>
+  </div>
+</div>
+
+{% if oidc_enabled %}
+<div class="card">
+  <div class="card-header"><h2>OIDC / SSO Integration Active</h2></div>
+  <div class="card-body">
+    <p class="small muted">Users signed in via OIDC can mint personal API keys under <a href="/api-keys">User Tokens &amp; API Keys</a> so CLI tools (Docker, Cargo, Maven, APT, curl) authenticate as their Pulp username without needing a local Pulp password.</p>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

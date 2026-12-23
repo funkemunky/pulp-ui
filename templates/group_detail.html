@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Group {{ group.name }}{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/users">Security</a>
+  <span>/</span>
+  <a href="/groups">Groups</a>
+  <span>/</span>
+  <span>{{ group.name }}</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>{{ group.name }}</h1>
+    <p class="mono small muted">{{ group.pulp_href }}</p>
+  </div>
+  <div class="header-actions">
+    <a href="/groups" class="btn btn-secondary btn-sm">← All Groups</a>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h2>Group Members ({{ members.len() }})</h2></div>
+    {% if members.is_empty() %}
+    <div class="empty-state">No users currently belong to this group.</div>
+    {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Username</th><th>Email</th><th></th></tr></thead>
+        <tbody>
+          {% for m in members %}
+          <tr>
+            <td><a href="/users/{{ m.id_str() }}"><strong>{{ m.username }}</strong></a></td>
+            <td class="small muted">{% if m.email.is_empty() %}—{% else %}{{ m.email }}{% endif %}</td>
+            <td>
+              <form method="post" action="/groups/{{ group.id_str() }}/users/{{ m.id_str() }}/remove" class="inline-form" onsubmit="return confirm('Remove {{ m.username }} from {{ group.name }}?');">
+                <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+                <button type="submit" class="btn btn-danger btn-xs">Remove</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>Add Member to Group</h2></div>
+    <div class="card-body">
+      <form method="post" action="/groups/{{ group.id_str() }}/users/add">
+        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+        <div class="form-group">
+          <label for="group-member-username">Username</label>
+          <input id="group-member-username" type="text" name="username" list="group-users-datalist" placeholder="Enter Pulp username..." required>
+          <datalist id="group-users-datalist">
+            {% for u in all_users %}
+            <option value="{{ u.username }}">{{ u.email }}</option>
+            {% endfor %}
+          </datalist>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Add User</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

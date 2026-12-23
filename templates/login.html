@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign In · Pulp Repository Manager</title>
+  <script>
+    (function(){try{if(localStorage.getItem("pulp-ui-theme")==="dark"){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}})();
+  </script>
+  <link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="login-card-header">
+      <svg class="nx-hex" viewBox="0 0 32 32" style="width:34px; height:34px;" aria-hidden="true">
+        <polygon points="16,2 29,9.5 29,22.5 16,30 3,22.5 3,9.5" fill="#1b7ec2" stroke="#53c2f0" stroke-width="1.8"/>
+        <polygon points="16,8 23.5,12.2 23.5,19.8 16,24 8.5,19.8 8.5,12.2" fill="#0e1e33" opacity="0.45"/>
+        <circle cx="16" cy="16" r="4" fill="#ffffff"/>
+      </svg>
+      <div>
+        <strong>Pulp Repository Manager</strong>
+        <span>Unified Registry &amp; Auth Gateway</span>
+      </div>
+    </div>
+
+    <div class="login-card-body">
+      <p class="muted small" style="margin-bottom: 18px;">
+        Browse, search, and administer Docker/OCI, APT, Cargo, Maven, RPM, PyPI, NPM, Ansible, and raw repositories in Pulp 3.
+      </p>
+
+      {% if let Some(err) = error %}
+      <div class="alert alert-error">{{ err }}</div>
+      {% endif %}
+
+      {% if oidc_enabled %}
+      <a href="/auth/oidc/login?next={{ next }}" class="btn btn-oidc btn-block">
+        {{ oidc_button_label }}
+      </a>
+      {% endif %}
+
+      {% if oidc_enabled && basic_enabled %}
+      <div class="divider"><span>or sign in with Pulp credentials</span></div>
+      {% endif %}
+
+      {% if basic_enabled %}
+      <form method="post" action="/login/basic">
+        <input type="hidden" name="next" value="{{ next }}">
+        <div class="form-group">
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text" autocomplete="username" placeholder="admin" required autofocus>
+        </div>
+        <div class="form-group">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+      </form>
+      {% endif %}
+
+      <p class="subtle xs" style="margin-top: 18px; text-align: center;">
+        Upstream: <span class="mono">{{ pulp_url }}</span>
+      </p>
+    </div>
+  </main>
+</body>
+</html>

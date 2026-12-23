@@ -1,0 +1,122 @@
+replicaCount: 1
+
+image:
+  repository: gitea.funkemunky.cc/funkemunky/pulp-ui
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: false
+  name: ""
+  annotations: {}
+
+config:
+  bindAddr: "0.0.0.0:8080"
+  publicUrl: "https://pulp.example.com"
+  logFormat: "json"
+  maxUploadMb: 4096
+  chunkUploadThresholdMb: 16
+  chunkSizeMb: 8
+  cookieSecure: true
+  authEnableBasicLogin: true
+  sessionTtlHours: 24
+
+pulp:
+  url: "http://pulp-api-svc.pulp.svc.cluster.local:24817"
+  insecureTls: false
+  authMode: "hybrid" # hybrid | remote_user | basic | service_account
+  remoteUserHeader: "X-Remote-User"
+  proxySharedSecretHeader: "X-Proxy-Secret"
+  defaultDomain: "default"
+  domainsEnabled: ""
+
+dockerGateway:
+  enabled: true
+  serviceName: "pulp.example.com"
+  tokenMode: "proxy_pulp" # proxy_pulp | local_sign
+  tokenIssuer: "pulp-ui"
+  tokenTtlSeconds: 900
+
+oidc:
+  enabled: false
+  issuerUrl: ""
+  clientId: ""
+  redirectUrl: ""
+  scopes: "openid profile email"
+  usernameClaim: "preferred_username"
+  groupsClaim: "groups"
+  adminGroups: "pulp-admins"
+  autoProvisionUser: true
+  buttonLabel: "Sign in with OIDC / SSO"
+
+database:
+  # "sqlite" (uses PVC, replicaCount must be 1) or "postgresql" (supports HPA / multi-replica)
+  type: "sqlite"
+  url: "sqlite:///data/pulp-ui.db?mode=rwc"
+  persistence:
+    enabled: true
+    size: 1Gi
+    storageClassName: ""
+
+secrets:
+  # Optional: reference an existing Secret containing DATABASE_URL, SESSION_SECRET,
+  # PULP_ADMIN_USERNAME, PULP_ADMIN_PASSWORD, PULP_PROXY_SHARED_SECRET, OIDC_CLIENT_SECRET.
+  existingSecret: ""
+  sessionSecret: ""
+  pulpAdminUsername: ""
+  pulpAdminPassword: ""
+  pulpProxySharedSecret: ""
+  oidcClientSecret: ""
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: "nginx"
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+  hosts:
+    - host: pulp.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+autoscaling:
+  # Only enable when database.type is "postgresql"
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 75
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]

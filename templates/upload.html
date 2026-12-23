@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Upload Artifact{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/">Welcome</a>
+  <span>/</span>
+  <span>Upload</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>Upload Component / Artifact</h1>
+    <p>Upload packages or files to any Pulp repository type. Large files automatically use Pulp's Chunked Upload API.</p>
+  </div>
+  <a href="/artifacts" class="btn btn-secondary btn-sm">Blob Store / Artifacts</a>
+</div>
+
+{% if let Some(err) = error %}
+<div class="alert alert-error">{{ err }}</div>
+{% endif %}
+
+{% if let Some(msg) = result_message %}
+<div class="secret-box">
+  <strong>{{ msg }}</strong>
+  {% if let Some(sha) = result_sha256 %}
+  <div class="xs muted" style="margin-top:6px;">SHA-256: <span class="mono">{{ sha }}</span></div>
+  {% endif %}
+  {% if let Some(href) = result_artifact_href %}
+  <div class="xs muted">Artifact: <span class="mono">{{ href }}</span></div>
+  {% endif %}
+  {% if let Some(tid) = result_task_id %}
+  <div style="margin-top:10px;"><a class="btn btn-primary btn-sm" href="/tasks/{{ tid }}">Inspect Pulp Task →</a></div>
+  {% endif %}
+</div>
+{% endif %}
+
+<div class="card" style="max-width: 780px;">
+  <div class="card-header"><h2>Upload Package Details</h2></div>
+  <div class="card-body">
+    <form method="post" action="/artifacts/upload" enctype="multipart/form-data">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+
+      <div class="form-row">
+        <div class="form-group">
+          <label for="upload-plugin-select">Package / Plugin Format</label>
+          <select id="upload-plugin-select" name="plugin_id">
+            <option value="">Raw Artifact Only (no content unit)</option>
+            {% for p in plugins %}
+            <option value="{{ p.id }}" {% if selected_plugin == p.id %}selected{% endif %}>[{{ p.short_badge }}] {{ p.display_name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="upload-repo-select">Target Repository (optional)</label>
+          <select id="upload-repo-select" name="repository">
+            <option value="">None (upload artifact/content only)</option>
+            {% for r in repos %}
+            <option value="{{ r.plugin_id }}::{{ r.pulp_href }}" {% if selected_repo == r.pulp_href %}selected{% endif %}>[{{ r.plugin_badge }}] {{ r.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <div id="file-dropzone" class="dropzone">
+          <strong>Drag &amp; drop a package file here, or click to select</strong>
+          <div class="muted xs" style="margin-top:4px;">Supports .deb, .pom, .jar, .rpm, .whl, .tar.gz, .tgz, .crate, .gem, ISOs, and generic binaries</div>
+          <div id="file-selected-label" class="mono xs" style="margin-top:10px; color:var(--primary);"></div>
+          <input id="file-input" type="file" name="file" required style="display:none;">
+        </div>
+      </div>
+
+      <div class="form-row hidden" data-plugin-field="maven">
+        <div class="form-group">
+          <label>Maven Group ID</label>
+          <input type="text" name="group_id" placeholder="com.example">
+        </div>
+        <div class="form-group">
+          <label>Maven Artifact ID</label>
+          <input type="text" name="artifact_id" placeholder="my-app">
+        </div>
+        <div class="form-group">
+          <label>Maven Version</label>
+          <input type="text" name="version" placeholder="1.0.0">
+        </div>
+      </div>
+
+      <div class="form-row hidden" data-plugin-field="deb">
+        <div class="form-group">
+          <label>APT Distribution</label>
+          <input type="text" name="deb_distribution" placeholder="bookworm / noble">
+        </div>
+        <div class="form-group">
+          <label>APT Component</label>
+          <input type="text" name="deb_component" placeholder="main">
+        </div>
+      </div>
+
+      <div class="form-group hidden" data-plugin-field="file,python,npm,maven,deb">
+        <label>Relative Path (optional)</label>
+        <input type="text" name="relative_path" placeholder="e.g. path/to/package.ext (defaults to filename or Maven GAV)">
+      </div>
+
+      <div class="form-group">
+        <label>Extra Plugin JSON Fields (optional)</label>
+        <textarea name="extra_json" rows="2" class="mono" placeholder='{"key": "value"}'></textarea>
+      </div>
+
+      <div class="hidden" data-plugin-field="container">
+        <div class="alert alert-info">
+          Docker/OCI images must be pushed via <span class="mono">docker push {{ nav.docker_host }}/&lt;repo&gt;:&lt;tag&gt;</span>. See <a href="/system/client-setup">Client Setup</a>.
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-primary">Upload Artifact</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,48 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pulp-ui.fullname" . }}
+  labels:
+    {{- include "pulp-ui.labels" . | nindent 4 }}
+data:
+  BIND_ADDR: {{ .Values.config.bindAddr | quote }}
+  PUBLIC_URL: {{ .Values.config.publicUrl | quote }}
+  LOG_FORMAT: {{ .Values.config.logFormat | quote }}
+  MAX_UPLOAD_MB: {{ .Values.config.maxUploadMb | quote }}
+  CHUNK_UPLOAD_THRESHOLD_MB: {{ .Values.config.chunkUploadThresholdMb | quote }}
+  CHUNK_SIZE_MB: {{ .Values.config.chunkSizeMb | quote }}
+  COOKIE_SECURE: {{ .Values.config.cookieSecure | quote }}
+  AUTH_ENABLE_BASIC_LOGIN: {{ .Values.config.authEnableBasicLogin | quote }}
+  SESSION_TTL_HOURS: {{ .Values.config.sessionTtlHours | quote }}
+  PULP_URL: {{ .Values.pulp.url | quote }}
+  PULP_INSECURE_TLS: {{ .Values.pulp.insecureTls | quote }}
+  PULP_AUTH_MODE: {{ .Values.pulp.authMode | quote }}
+  PULP_REMOTE_USER_HEADER: {{ .Values.pulp.remoteUserHeader | quote }}
+  {{- if .Values.pulp.proxySharedSecretHeader }}
+  PULP_PROXY_SHARED_SECRET_HEADER: {{ .Values.pulp.proxySharedSecretHeader | quote }}
+  {{- end }}
+  PULP_DEFAULT_DOMAIN: {{ .Values.pulp.defaultDomain | quote }}
+  {{- if ne (toString .Values.pulp.domainsEnabled) "" }}
+  PULP_DOMAINS_ENABLED: {{ .Values.pulp.domainsEnabled | quote }}
+  {{- end }}
+  DOCKER_GATEWAY_ENABLED: {{ .Values.dockerGateway.enabled | quote }}
+  DOCKER_SERVICE_NAME: {{ .Values.dockerGateway.serviceName | quote }}
+  DOCKER_TOKEN_MODE: {{ .Values.dockerGateway.tokenMode | quote }}
+  DOCKER_TOKEN_ISSUER: {{ .Values.dockerGateway.tokenIssuer | quote }}
+  DOCKER_TOKEN_TTL_SECONDS: {{ .Values.dockerGateway.tokenTtlSeconds | quote }}
+  OIDC_ENABLED: {{ .Values.oidc.enabled | quote }}
+  {{- if .Values.oidc.issuerUrl }}
+  OIDC_ISSUER_URL: {{ .Values.oidc.issuerUrl | quote }}
+  {{- end }}
+  {{- if .Values.oidc.clientId }}
+  OIDC_CLIENT_ID: {{ .Values.oidc.clientId | quote }}
+  {{- end }}
+  {{- if .Values.oidc.redirectUrl }}
+  OIDC_REDIRECT_URL: {{ .Values.oidc.redirectUrl | quote }}
+  {{- end }}
+  OIDC_SCOPES: {{ .Values.oidc.scopes | quote }}
+  OIDC_USERNAME_CLAIM: {{ .Values.oidc.usernameClaim | quote }}
+  OIDC_GROUPS_CLAIM: {{ .Values.oidc.groupsClaim | quote }}
+  OIDC_ADMIN_GROUPS: {{ .Values.oidc.adminGroups | quote }}
+  OIDC_AUTO_PROVISION_USER: {{ .Values.oidc.autoProvisionUser | quote }}
+  OIDC_BUTTON_LABEL: {{ .Values.oidc.buttonLabel | quote }}

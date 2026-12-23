@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}User {{ target_user.username }}{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/users">Security</a>
+  <span>/</span>
+  <a href="/users">Users</a>
+  <span>/</span>
+  <span>{{ target_user.username }}</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>{{ target_user.username }}</h1>
+    <p>Pulp user profile, password management, and RBAC role assignments. Active API keys: <strong>{{ user_api_keys_count }}</strong>.</p>
+  </div>
+  <div class="header-actions">
+    <a href="/api-keys" class="btn btn-secondary btn-sm">User Tokens</a>
+    <a href="/users" class="btn btn-secondary btn-sm">← All Users</a>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h2>Edit User Profile</h2></div>
+    <div class="card-body">
+      <form method="post" action="/users/{{ target_user.id_str() }}/update">
+        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+        <div class="form-group"><label>Email</label><input type="email" name="email" value="{{ target_user.email }}"></div>
+        <div class="form-row">
+          <div class="form-group"><label>First Name</label><input type="text" name="first_name" value="{{ target_user.first_name }}"></div>
+          <div class="form-group"><label>Last Name</label><input type="text" name="last_name" value="{{ target_user.last_name }}"></div>
+        </div>
+        <div class="form-group">
+          <label>New Password (leave blank to keep current)</label>
+          <input type="password" name="password" placeholder="Optional">
+        </div>
+        <div class="form-row">
+          <label class="checkbox-row"><input type="checkbox" name="is_active" {% if target_user.is_active %}checked{% endif %}><span>Active</span></label>
+          <label class="checkbox-row"><input type="checkbox" name="is_staff" {% if target_user.is_staff %}checked{% endif %}><span>Staff / Admin</span></label>
+        </div>
+        <div class="header-actions" style="margin-top:16px;">
+          <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+        </div>
+      </form>
+
+      <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--danger-border);">
+        <form method="post" action="/users/{{ target_user.id_str() }}/delete" onsubmit="return confirm('Delete user {{ target_user.username }}?');">
+          <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+          <button type="submit" class="btn btn-danger btn-sm">Delete User</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>Assigned RBAC Roles ({{ user_roles.len() }})</h2></div>
+    <div class="card-body">
+      {% if user_roles.is_empty() %}
+      <p class="muted small" style="margin-bottom:14px;">No roles assigned to this user yet.</p>
+      {% else %}
+      <table style="margin-bottom:18px;">
+        <thead><tr><th>Role</th><th>Scope</th><th></th></tr></thead>
+        <tbody>
+          {% for ur in user_roles %}
+          <tr>
+            <td class="mono xs"><strong>{{ ur.role }}</strong></td>
+            <td class="mono xs muted">{{ ur.content_object.as_deref().unwrap_or("global") }}</td>
+            <td>
+              <form method="post" action="/users/{{ target_user.id_str() }}/roles/{{ ur.id_str() }}/remove" class="inline-form">
+                <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+                <button type="submit" class="btn btn-danger btn-xs">Remove</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+
+      <div class="nx-inspector-title">Assign Role</div>
+      <form method="post" action="/users/{{ target_user.id_str() }}/roles/add">
+        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+        <div class="form-group">
+          <label>Role</label>
+          <input type="text" name="role" list="all-roles-list" placeholder="core.admin" required>
+          <datalist id="all-roles-list">
+            {% for r in all_roles %}<option value="{{ r.name }}">{{ r.description.as_deref().unwrap_or("") }}</option>{% endfor %}
+          </datalist>
+        </div>
+        <div class="form-group">
+          <label>Object Scope Href (optional — blank for global)</label>
+          <input type="text" name="content_object" placeholder="/pulp/api/v3/repositories/container/container/...">
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Assign Role</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

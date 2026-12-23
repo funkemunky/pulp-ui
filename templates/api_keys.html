@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block title %}User Tokens & API Keys{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/users">Security</a>
+  <span>/</span>
+  <span>User Tokens / API Keys</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>User Tokens &amp; API Keys</h1>
+    <p>Create scoped API keys bound to your Pulp username for Docker, Podman, Cargo, APT, Maven, PyPI, NPM, and CI/CD clients.</p>
+  </div>
+  {% if nav.user.is_admin %}
+  <div class="header-actions">
+    {% if show_all %}
+    <a href="/api-keys" class="btn btn-secondary btn-sm">Show My Keys</a>
+    {% else %}
+    <a href="/api-keys?all=1" class="btn btn-secondary btn-sm">Show All Users' Keys</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+{% if let Some(secret) = newly_created_key %}
+<div class="secret-box">
+  <h3 style="font-size:14px;">New API Key Created: {{ newly_created_name.as_deref().unwrap_or("") }}</h3>
+  <p class="xs muted" style="margin-top:4px;">Bound to Pulp user <strong>{{ newly_created_username.as_deref().unwrap_or(nav.user.pulp_username.as_str()) }}</strong>. Copy this key now — only its Argon2id hash is stored.</p>
+  <div class="secret-value">
+    <span id="new-api-key-secret" style="flex:1;">{{ secret }}</span>
+    <button type="button" class="btn btn-primary btn-sm" data-copy-target="new-api-key-secret">Copy Key</button>
+  </div>
+  <div class="code-block">docker login {{ nav.docker_host }} -u {{ newly_created_username.as_deref().unwrap_or(nav.user.pulp_username.as_str()) }} -p {{ secret }}
+
+curl -H "Authorization: Bearer {{ secret }}" {{ nav.public_url }}/pulp/api/v3/status/</div>
+</div>
+{% endif %}
+
+{% if let Some(ctok) = newly_created_cargo_token %}
+<div class="secret-box">
+  <h3 style="font-size:14px;">New Native Pulp Cargo Token</h3>
+  <div class="secret-value">
+    <span id="new-cargo-token" style="flex:1;">{{ ctok }}</span>
+    <button type="button" class="btn btn-primary btn-sm" data-copy-target="new-cargo-token">Copy</button>
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-header"><h2>Create Middleware API Key</h2></div>
+  <div class="card-body">
+    <form method="post" action="/api-keys">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Key Name</label>
+          <input type="text" name="name" placeholder="ci-docker-pusher" required>
+        </div>
+        {% if nav.user.is_admin %}
+        <div class="form-group">
+          <label>Bound Pulp Username</label>
+          <input type="text" name="pulp_username" value="{{ nav.user.pulp_username }}" required>
+        </div>
+        {% endif %}
+        <div class="form-group">
+          <label>Expires In (days, optional)</label>
+          <input type="number" name="expires_days" min="1" placeholder="Never expires">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Description (optional)</label>
+        <input type="text" name="description" placeholder="Used by CI to push containers and upload packages">
+      </div>
+      <div class="form-group">
+        <label>Scopes</label>
+        <div class="scope-grid">
+          {% for opt in scope_options %}
+          <label class="checkbox-row">
+            <input type="checkbox" name="scopes" value="{{ opt.value }}" {% if opt.default_checked %}checked{% endif %}>
+            <span><span class="mono">{{ opt.value }}</span> — {{ opt.label }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-sm">Generate API Key</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h2>{% if show_all %}All API Keys{% else %}My API Keys{% endif %} ({{ keys.len() }})</h2></div>
+  {% if keys.is_empty() %}
+  <div class="empty-state">No API keys created yet.</div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Prefix</th>
+          <th>Pulp User</th>
+          <th>Scopes</th>
+          <th>Status</th>
+          <th>Last Used</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for k in keys %}
+        <tr>
+          <td><strong>{{ k.name }}</strong><div class="xs muted">{{ k.description.as_deref().unwrap_or("") }}</div></td>
+          <td class="mono xs">{{ k.key_prefix }}_••••</td>
+          <td class="mono xs">{{ k.pulp_username }}</td>
+          <td class="mono xs">{{ k.scopes }}</td>
+          <td><span class="badge state-{{ k.status_label() }}">{{ k.status_label() }}</span></td>
+          <td class="xs muted">{% if let Some(lu) = k.last_used_at %}{{ lu.to_rfc3339() }}{% else %}Never{% endif %}</td>
+          <td>
+            {% if k.is_active() %}
+            <form method="post" action="/api-keys/{{ k.id }}/revoke" class="inline-form">
+              <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+              <button type="submit" class="btn btn-secondary btn-xs">Revoke</button>
+            </form>
+            {% endif %}
+            <form method="post" action="/api-keys/{{ k.id }}/delete" class="inline-form" onsubmit="return confirm('Permanently delete API key {{ k.name }}?');">
+              <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+              <button type="submit" class="btn btn-danger btn-xs">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+
+{% if cargo_supported %}
+<div class="card">
+  <div class="card-header"><h2>Native Pulp Cargo Tokens</h2></div>
+  <div class="card-body">
+    <p class="muted xs" style="margin-bottom:12px;">Used directly with <span class="mono">cargo publish</span> and <span class="mono">cargo yank</span> against Pulp's <span class="mono">pulp_rust</span> plugin.</p>
+    <form method="post" action="/api-keys/cargo" class="filter-bar">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <input type="text" name="name" placeholder="cargo-ci-token" required>
+      <button type="submit" class="btn btn-secondary btn-sm">Create Cargo Token</button>
+    </form>
+    {% if !cargo_tokens.is_empty() %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Token Entry</th></tr></thead>
+        <tbody>
+          {% for ct in cargo_tokens %}
+          <tr><td class="mono xs">{{ ct }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

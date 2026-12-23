@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}Create Repository{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/repositories">Repositories</a>
+  <span>/</span>
+  <span>Create</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>Create Repository</h1>
+    <p>Provision Docker/OCI (mirror or push), APT, Cargo, Maven, RPM, PyPI, NPM, File, Ansible, Gem, OSTree, or discovered plugins.</p>
+  </div>
+  <a href="/repositories" class="btn btn-secondary btn-sm">← Back</a>
+</div>
+
+{% if let Some(err) = error %}
+<div class="alert alert-error">{{ err }}</div>
+{% endif %}
+
+<div class="card" style="max-width: 760px;">
+  <div class="card-header"><h2>Repository Configuration</h2></div>
+  <div class="card-body">
+    <form method="post" action="/repositories/new">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+
+      <div class="form-group">
+        <label for="plugin_flavor">Format &amp; Recipe</label>
+        <select id="plugin_flavor" name="plugin_flavor" required>
+          {% for p in plugins %}
+            {% for rf in p.repo_flavors %}
+            <option value="{{ p.id }}::{{ rf.flavor }}" {% if selected_plugin == p.id %}selected{% endif %}>
+              [{{ p.short_badge }}] {{ p.display_name }} — {{ rf.label }}{% if !p.installed %} (not installed){% endif %}
+            </option>
+            {% endfor %}
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label for="name">Repository Name</label>
+          <input id="name" name="name" type="text" placeholder="my-app-releases" required>
+        </div>
+        <div class="form-group">
+          <label for="retain_repo_versions">Retain Versions (optional)</label>
+          <input id="retain_repo_versions" name="retain_repo_versions" type="number" min="1" placeholder="Keep all">
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="description">Description</label>
+        <textarea id="description" name="description" rows="2" placeholder="Optional description..."></textarea>
+      </div>
+
+      <div class="form-group">
+        <label for="remote">Proxy Upstream Remote (optional — leave blank for hosted)</label>
+        <select id="remote" name="remote">
+          <option value="">None (Hosted Repository)</option>
+          {% for r in remotes %}
+          <option value="{{ r.pulp_href }}">[{{ r.plugin_badge }}] {{ r.name }} ({{ r.url }})</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label class="checkbox-row">
+          <input type="checkbox" name="autopublish">
+          <span>Enable autopublish (when supported by plugin)</span>
+        </label>
+      </div>
+
+      <div style="margin-top:18px; padding-top:16px; border-top:1px solid var(--border-subtle);">
+        <div class="nx-inspector-title">Optional: Expose via Distribution Immediately</div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="distribution_base_path">Distribution Base Path (optional)</label>
+            <input id="distribution_base_path" name="distribution_base_path" type="text" placeholder="e.g. maven-releases or team/my-app">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="checkbox-row">
+            <input type="checkbox" name="distribution_private">
+            <span>Mark container distribution as private (require auth to pull)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="header-actions" style="margin-top: 18px;">
+        <button type="submit" class="btn btn-primary">Create Repository</button>
+        <a href="/repositories" class="btn btn-secondary">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

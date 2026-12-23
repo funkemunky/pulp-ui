@@ -1,0 +1,91 @@
+[package]
+name = "pulp-ui"
+version = "0.1.0"
+edition = "2021"
+description = "Rust web UI and authentication middleware for Pulp 3 supporting all package/repo types, OIDC, API keys, and Docker Registry V2."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "pulp_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pulp-ui"
+path = "src/main.rs"
+
+[dependencies]
+# Async runtime & web framework
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["multipart", "macros"] }
+axum-extra = { version = "0.10", features = ["cookie", "form"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = [
+    "trace",
+    "cors",
+    "limit",
+    "set-header",
+    "compression-gzip",
+    "request-id",
+] }
+http-body-util = "0.1"
+futures-util = "0.3"
+bytes = "1"
+
+# Templates & embedded static assets
+askama = "0.12"
+rust-embed = "8"
+mime_guess = "2"
+
+# HTTP client & OIDC
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "multipart",
+    "stream",
+    "rustls-tls",
+    "cookies",
+] }
+openidconnect = "4"
+
+# Database (SQLite default + PostgreSQL support)
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "sqlite",
+    "postgres",
+    "chrono",
+    "uuid",
+    "migrate",
+    "macros",
+] }
+
+# Cryptography & tokens
+argon2 = "0.5"
+aes-gcm = "0.10"
+rand = "0.8"
+sha2 = "0.10"
+hmac = "0.12"
+subtle = "2"
+base64 = "0.22"
+hex = "0.4"
+jsonwebtoken = "9"
+rustls = { version = "0.23", features = ["ring"] }
+
+# Serialization & utilities
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+time = "0.3"
+uuid = { version = "1", features = ["v4", "serde"] }
+url = "2"
+urlencoding = "2"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+dotenvy = "0.15"
+
+[dev-dependencies]
+rsa = { version = "0.9", features = ["sha2"] }
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+serde_urlencoded = "0.7"

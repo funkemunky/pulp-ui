@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% block title %}System & Support{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/system">Administration</a>
+  <span>/</span>
+  <span>System</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>System, Security &amp; Audit</h1>
+    <p>Middleware configuration, Pulp plugin discovery, domains, content guards, raw API console, and audit log.</p>
+  </div>
+  <div class="header-actions">
+    <form method="post" action="/system/plugins/refresh" class="inline-form">
+      <button type="submit" class="btn btn-secondary btn-sm">Refresh Plugin Discovery</button>
+    </form>
+  </div>
+</div>
+
+<div class="nx-pill-bar">
+  <a href="/system?section=all" class="nx-pill {% if active_section == "all" %}active{% endif %}">Overview (All)</a>
+  <a href="/system?section=info" class="nx-pill {% if active_section == "info" %}active{% endif %}">System Info</a>
+  <a href="/system?section=security" class="nx-pill {% if active_section == "security" %}active{% endif %}">Realms &amp; Auth</a>
+  <a href="/system?section=guards" class="nx-pill {% if active_section == "guards" %}active{% endif %}">Content Guards</a>
+  <a href="/system?section=domains" class="nx-pill {% if active_section == "domains" %}active{% endif %}">Domains</a>
+  <a href="/system?section=api" class="nx-pill {% if active_section == "api" %}active{% endif %}">API Console</a>
+  <a href="/system?section=audit" class="nx-pill {% if active_section == "audit" %}active{% endif %}">Audit Log</a>
+</div>
+
+{% if active_section == "all" || active_section == "info" || active_section == "security" %}
+<div class="stat-grid">
+  <div class="stat-card">
+    <div class="stat-label">Pulp Auth Mode</div>
+    <div class="stat-value" style="font-size:18px;">{{ auth_mode }}</div>
+    <div class="stat-sub mono">{{ remote_user_header }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">OIDC SSO</div>
+    <div class="stat-value" style="font-size:18px;">{% if oidc_enabled %}Enabled{% else %}Disabled{% endif %}</div>
+    <div class="stat-sub mono">{% if oidc_issuer.is_empty() %}—{% else %}{{ oidc_issuer }}{% endif %}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Docker Gateway</div>
+    <div class="stat-value" style="font-size:18px;">{% if docker_gateway_enabled %}Active{% else %}Off{% endif %}</div>
+    <div class="stat-sub mono">mode: {{ docker_token_mode }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Middleware DB</div>
+    <div class="stat-value" style="font-size:18px;">{{ db_backend }}</div>
+    <div class="stat-sub">Sessions, keys &amp; audit</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Storage Used</div>
+    <div class="stat-value" style="font-size:18px;">{{ storage_used_human }}</div>
+    <div class="stat-sub">{{ worker_count }}w / {{ content_app_count }}c · DB {% if db_connected %}OK{% else %}Down{% endif %} · Redis {% if redis_connected %}OK{% else %}N/A{% endif %}</div>
+  </div>
+</div>
+{% endif %}
+
+{% if active_section == "all" || active_section == "info" %}
+<div class="card">
+  <div class="card-header"><h2>Installed Pulp Components ({{ versions.len() }})</h2></div>
+  {% if versions.is_empty() %}
+  <div class="empty-state">Could not fetch Pulp component versions.</div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Component</th><th>Version</th><th>Package</th></tr></thead>
+      <tbody>
+        {% for v in versions %}
+        <tr>
+          <td class="mono"><strong>{{ v.component }}</strong></td>
+          <td class="mono">{{ v.version }}</td>
+          <td class="mono xs muted">{{ v.package.as_deref().unwrap_or("—") }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if active_section == "all" || active_section == "api" %}
+<div class="card">
+  <div class="card-header"><h2>Raw Pulp API v3 Console</h2></div>
+  <div class="card-body">
+    <form method="post" action="/system/api">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Method</label>
+          <select name="method">
+            <option value="GET">GET</option>
+            <option value="POST">POST</option>
+            <option value="DELETE">DELETE</option>
+          </select>
+        </div>
+        <div class="form-group" style="grid-column: span 2;">
+          <label>Path (relative to /pulp/api/v3/)</label>
+          <input type="text" name="path" value="{{ api_path }}" class="mono" placeholder="status/">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>JSON Body (for POST)</label>
+        <textarea name="body" rows="2" class="mono" placeholder="{}"></textarea>
+      </div>
+      <button type="submit" class="btn btn-primary btn-sm">Send Request</button>
+    </form>
+    {% if let Some(res) = api_result %}
+    <div class="code-block" style="max-height:360px; overflow:auto; margin-top:12px;">{{ res }}</div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+{% if active_section == "all" || active_section == "domains" %}
+<div class="card">
+  <div class="card-header"><h2>Domains ({{ domains.len() }})</h2></div>
+  <div class="card-body">
+    {% if !domains.is_empty() %}
+    <table style="margin-bottom:14px;">
+      <thead><tr><th>Name</th><th>Storage Class</th></tr></thead>
+      <tbody>
+        {% for d in domains %}<tr><td><strong>{{ d.name }}</strong></td><td class="mono xs muted">{{ d.detail }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    <form method="post" action="/system/domains">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <div class="form-row">
+        <div class="form-group"><label>Name</label><input type="text" name="name" required></div>
+        <div class="form-group"><label>Description</label><input type="text" name="description"></div>
+      </div>
+      <button type="submit" class="btn btn-secondary btn-sm">Create Domain</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{% if active_section == "all" || active_section == "guards" %}
+<div class="card">
+  <div class="card-header"><h2>Content Guards ({{ content_guards.len() }}) &amp; Signing Services ({{ signing_services.len() }})</h2></div>
+  <div class="card-body">
+    {% if !content_guards.is_empty() %}
+    <table style="margin-bottom:12px;">
+      <thead><tr><th>Guard</th><th>Description</th></tr></thead>
+      <tbody>
+        {% for g in content_guards %}<tr><td><strong>{{ g.name }}</strong></td><td class="xs muted">{{ g.detail }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    <form method="post" action="/system/content-guards">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Guard Type</label>
+          <select name="guard_type">
+            <option value="rbac">RBAC Content Guard</option>
+            <option value="header">Header Content Guard</option>
+            <option value="content_redirect">Content Redirect Guard</option>
+          </select>
+        </div>
+        <div class="form-group"><label>Name</label><input type="text" name="name" required></div>
+      </div>
+      <button type="submit" class="btn btn-secondary btn-sm">Create Content Guard</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{% if active_section == "all" || active_section == "audit" %}
+<div class="card">
+  <div class="card-header"><h2>Middleware Audit Log</h2></div>
+  {% if audits.is_empty() %}
+  <div class="empty-state">No audit records yet.</div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Timestamp</th><th>Actor</th><th>Source</th><th>Action</th><th>Resource</th><th>Status</th><th>Details</th></tr></thead>
+      <tbody>
+        {% for a in audits %}
+        <tr>
+          <td class="mono xs muted">{{ a.created_at.to_rfc3339() }}</td>
+          <td><strong>{{ a.actor_username }}</strong></td>
+          <td class="mono xs">{{ a.auth_source }}</td>
+          <td class="mono xs">{{ a.action }}</td>
+          <td class="mono xs">{{ a.resource }}</td>
+          <td><span class="badge state-{{ a.status }}">{{ a.status }}</span></td>
+          <td class="xs muted">{{ a.details.as_deref().unwrap_or("—") }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

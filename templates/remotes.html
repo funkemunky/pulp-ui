@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}Remotes{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/repositories">Administration</a>
+  <span>/</span>
+  <span>Remotes</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>Remotes</h1>
+    <p>Upstream registries and mirrors for synchronizing Pulp proxy repositories.</p>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <form method="get" action="/remotes" class="nx-toolbar">
+      <strong class="small">Configured Remotes ({{ remotes.len() }})</strong>
+      <span class="nx-toolbar-spacer"></span>
+      <select name="plugin" onchange="this.form.submit()">
+        <option value="all" {% if selected_plugin == "all" %}selected{% endif %}>All plugins</option>
+        {% for p in plugins %}
+        {% if !p.remote_flavors.is_empty() %}
+        <option value="{{ p.id }}" {% if selected_plugin == p.id %}selected{% endif %}>{{ p.short_badge }} · {{ p.display_name }}</option>
+        {% endif %}
+        {% endfor %}
+      </select>
+    </form>
+    {% if remotes.is_empty() %}
+    <div class="empty-state">No remotes configured yet.</div>
+    {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Type</th><th>Name</th><th>URL</th><th>Policy</th><th></th></tr></thead>
+        <tbody>
+          {% for r in remotes %}
+          <tr>
+            <td><span class="badge badge-{{ r.plugin_color }}">{{ r.plugin_badge }}</span></td>
+            <td><strong>{{ r.name }}</strong><div class="mono xs muted">{{ r.flavor }}</div></td>
+            <td class="mono xs">{{ r.url }}</td>
+            <td class="xs">{{ r.policy }}</td>
+            <td>
+              <form method="post" action="/resources/delete" class="inline-form" onsubmit="return confirm('Delete remote {{ r.name }}?');">
+                <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+                <input type="hidden" name="href" value="{{ r.pulp_href }}">
+                <input type="hidden" name="return_to" value="/remotes">
+                <button type="submit" class="btn btn-danger btn-xs">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>Create Remote</h2></div>
+    <div class="card-body">
+      <form method="post" action="/remotes">
+        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+        <div class="form-group">
+          <label>Plugin &amp; Flavor</label>
+          <select name="plugin_flavor" required>
+            {% for p in plugins %}
+              {% for rf in p.remote_flavors %}
+              <option value="{{ p.id }}::{{ rf }}">[{{ p.short_badge }}] {{ p.display_name }} ({{ rf }})</option>
+              {% endfor %}
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>Name</label><input type="text" name="name" placeholder="upstream-mirror" required></div>
+          <div class="form-group">
+            <label>Policy</label>
+            <select name="policy">
+              <option value="immediate">immediate</option>
+              <option value="on_demand">on_demand</option>
+              <option value="streamed">streamed</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group"><label>Upstream URL</label><input type="url" name="url" placeholder="https://registry-1.docker.io" required></div>
+        <div class="form-row">
+          <div class="form-group"><label>Username (optional)</label><input type="text" name="username"></div>
+          <div class="form-group"><label>Password / Token (optional)</label><input type="password" name="password"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>APT Distributions (deb)</label><input type="text" name="distributions" placeholder="bookworm"></div>
+          <div class="form-group"><label>APT Components (deb)</label><input type="text" name="components" placeholder="main"></div>
+          <div class="form-group"><label>APT Arch (deb)</label><input type="text" name="architectures" placeholder="amd64"></div>
+        </div>
+        <div class="form-group">
+          <label class="checkbox-row"><input type="checkbox" name="tls_validation" checked><span>Validate TLS certificates</span></label>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Create Remote</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

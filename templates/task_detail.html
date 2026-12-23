@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Task {{ task.id_str() }}{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/tasks">Tasks</a>
+  <span>/</span>
+  <span class="mono">{{ task.id_str() }}</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>{{ task.name.as_deref().unwrap_or("Pulp Task") }}</h1>
+    <p class="mono xs muted">{{ task.pulp_href }}</p>
+  </div>
+  <div class="header-actions">
+    <span class="badge state-{{ task.state_str() }}">{{ task.state_str() }}</span>
+    {% if !task.is_terminal() %}
+    <form method="post" action="/tasks/{{ task.id_str() }}/cancel" class="inline-form">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <button type="submit" class="btn btn-danger btn-sm">Cancel Task</button>
+    </form>
+    {% endif %}
+    <a href="/tasks" class="btn btn-secondary btn-sm">← All Tasks</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-body">
+    <div class="form-row">
+      <div><span class="muted xs">Created</span><div class="mono xs">{{ task.pulp_created.as_deref().unwrap_or("—") }}</div></div>
+      <div><span class="muted xs">Started</span><div class="mono xs">{{ task.started_at.as_deref().unwrap_or("—") }}</div></div>
+      <div><span class="muted xs">Finished</span><div class="mono xs">{{ task.finished_at.as_deref().unwrap_or("—") }}</div></div>
+    </div>
+  </div>
+</div>
+
+{% if !error_text.is_empty() %}
+<div class="card">
+  <div class="card-header"><h2>Error Details</h2></div>
+  <div class="card-body">
+    <div class="code-block" style="color:#fca5a5;">{{ error_text }}</div>
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-header"><h2>Created Resources ({{ task.created_resources.len() }})</h2></div>
+  <div class="card-body">
+    {% if task.created_resources.is_empty() %}
+    <p class="muted small">None.</p>
+    {% else %}
+    <ul style="list-style:none;">
+      {% for r in task.created_resources %}
+      <li class="mono xs" style="padding:4px 0;"><a href="{{ r }}" target="_blank">{{ r }}</a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h2>Progress Reports</h2></div>
+  <div class="card-body">
+    <div class="code-block">{{ progress_json }}</div>
+  </div>
+</div>
+{% endblock %}

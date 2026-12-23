@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pulp-ui-config
+  labels:
+    app.kubernetes.io/name: pulp-ui
+data:
+  BIND_ADDR: "0.0.0.0:8080"
+  PUBLIC_URL: "https://pulp.example.com"
+  LOG_FORMAT: "json"
+  MAX_UPLOAD_MB: "4096"
+  CHUNK_UPLOAD_THRESHOLD_MB: "16"
+  CHUNK_SIZE_MB: "8"
+  PULP_URL: "http://pulp-api-svc.pulp.svc.cluster.local:24817"
+  PULP_AUTH_MODE: "hybrid"
+  PULP_REMOTE_USER_HEADER: "X-Remote-User"
+  PULP_PROXY_SHARED_SECRET_HEADER: "X-Proxy-Secret"
+  PULP_DEFAULT_DOMAIN: "default"
+  COOKIE_SECURE: "true"
+  AUTH_ENABLE_BASIC_LOGIN: "true"
+  SESSION_TTL_HOURS: "24"
+  DOCKER_GATEWAY_ENABLED: "true"
+  DOCKER_SERVICE_NAME: "pulp.example.com"
+  DOCKER_TOKEN_MODE: "proxy_pulp"
+  OIDC_ENABLED: "true"
+  OIDC_ISSUER_URL: "https://sso.example.com/realms/pulp"
+  OIDC_CLIENT_ID: "pulp-ui"
+  OIDC_REDIRECT_URL: "https://pulp.example.com/auth/oidc/callback"
+  OIDC_SCOPES: "openid profile email"
+  OIDC_USERNAME_CLAIM: "preferred_username"
+  OIDC_GROUPS_CLAIM: "groups"
+  OIDC_ADMIN_GROUPS: "pulp-admins"
+  OIDC_AUTO_PROVISION_USER: "true"

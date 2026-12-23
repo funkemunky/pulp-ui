@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Publications{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/repositories">Administration</a>
+  <span>/</span>
+  <span>Publications</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>Publications</h1>
+    <p>Metadata snapshots generated for APT, RPM, PyPI, File, and Gem repositories.</p>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h2>Publications ({{ publications.len() }})</h2></div>
+    {% if publications.is_empty() %}
+    <div class="empty-state">No publications found.</div>
+    {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Type</th><th>Flavor</th><th>Repository Version</th><th>Created</th><th></th></tr></thead>
+        <tbody>
+          {% for pub in publications %}
+          <tr>
+            <td><span class="badge badge-{{ pub.plugin_color }}">{{ pub.plugin_badge }}</span></td>
+            <td class="mono xs">{{ pub.flavor }}</td>
+            <td class="mono xs">{{ pub.repository_version }}</td>
+            <td class="xs muted">{{ pub.pulp_created }}</td>
+            <td>
+              <form method="post" action="/resources/delete" class="inline-form" onsubmit="return confirm('Delete this publication?');">
+                <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+                <input type="hidden" name="href" value="{{ pub.pulp_href }}">
+                <input type="hidden" name="return_to" value="/publications">
+                <button type="submit" class="btn btn-danger btn-xs">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>Create Publication</h2></div>
+    <div class="card-body">
+      <form method="post" action="/publications">
+        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+        <div class="form-group">
+          <label>Plugin &amp; Publication Flavor</label>
+          <select name="plugin_flavor" required>
+            {% for p in plugins %}
+              {% for pf in p.publication_flavors %}
+              <option value="{{ p.id }}::{{ pf }}">[{{ p.short_badge }}] {{ p.display_name }} ({{ pf }})</option>
+              {% endfor %}
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Source Repository</label>
+          <select name="repository" required>
+            {% for r in repos %}
+            <option value="{{ r.pulp_href }}">[{{ r.plugin_badge }}] {{ r.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Publish Repository</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

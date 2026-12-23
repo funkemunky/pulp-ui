@@ -1,0 +1,1738 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE, WWW_AUTHENTICATE};
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, post, put};
+use axum::{Json, Router};
+use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD};
+use base64::Engine;
+use chrono::{Duration, Utc};
+use http_body_util::BodyExt;
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use pulp_ui::auth::crypto::{decrypt_string, encrypt_string};
+use pulp_ui::auth::api_keys::verify_api_key_hash;
+use pulp_ui::auth::{extract_prefix, generate_api_key};
+use pulp_ui::config::{Config, PulpAuthMode};
+use pulp_ui::db::Store;
+use pulp_ui::pulp::{build_content_tree, content_to_view, discover_plugins, maven_relative_path};
+use pulp_ui::{build_router, AppState};
+use rsa::pkcs8::EncodePrivateKey;
+use rsa::traits::PublicKeyParts;
+use rsa::RsaPrivateKey;
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+fn init_crypto() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+// =========================================================================
+// Mock Pulp 3 Server
+// =========================================================================
+
+#[derive(Default)]
+struct MockPulpState {
+    base_url: String,
+    users: Vec<Value>,
+    user_roles: HashMap<String, Vec<Value>>,
+    groups: Vec<Value>,
+    group_users: HashMap<String, Vec<String>>,
+    roles: Vec<Value>,
+    repos: Vec<Value>,
+    distributions: Vec<Value>,
+    artifacts: Vec<Value>,
+    content_units: Vec<Value>,
+    uploads: HashMap<String, Vec<u8>>,
+    tasks: HashMap<String, Value>,
+    seen_remote_users: Vec<String>,
+    seen_proxy_secrets: Vec<String>,
+    chunked_upload_count: usize,
+}
+
+async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+
+    let state = Arc::new(Mutex::new(MockPulpState {
+        base_url: base_url.clone(),
+        users: vec![json!({
+            "pulp_href": "/pulp/api/v3/users/1/",
+            "id": 1,
+            "username": "admin",
+            "first_name": "Pulp",
+            "last_name": "Admin",
+            "email": "admin@example.com",
+            "is_staff": true,
+            "is_active": true,
+            "is_superuser": true
+        })],
+        roles: vec![json!({
+            "pulp_href": "/pulp/api/v3/roles/r-admin/",
+            "name": "core.admin",
+            "description": "Full admin",
+            "permissions": ["core.view_user"],
+            "locked": true
+        })],
+        groups: vec![json!({
+            "pulp_href": "/pulp/api/v3/groups/g-1/",
+            "name": "engineers"
+        })],
+        repos: vec![
+            json!({
+                "pulp_href": "/pulp/api/v3/repositories/file/file/repo-1/",
+                "name": "starter-files",
+                "description": "Initial file repo",
+                "latest_version_href": "/pulp/api/v3/repositories/file/file/repo-1/versions/1/"
+            }),
+            json!({
+                "pulp_href": "/pulp/api/v3/repositories/maven/maven/mvn-1/",
+                "name": "maven-releases",
+                "description": "Hosted Maven releases",
+                "latest_version_href": "/pulp/api/v3/repositories/maven/maven/mvn-1/versions/1/"
+            }),
+        ],
+        distributions: vec![json!({
+            "pulp_href": "/pulp/api/v3/distributions/maven/maven/dist-mvn-1/",
+            "name": "maven-releases",
+            "base_path": "maven-releases",
+            "base_url": format!("{base_url}/pulp/content/maven-releases/"),
+            "repository": "/pulp/api/v3/repositories/maven/maven/mvn-1/",
+            "private": false
+        })],
+        artifacts: vec![json!({
+            "pulp_href": "/pulp/api/v3/artifacts/art-1/",
+            "size": 4096,
+            "md5": "098f6bcd4621d373cade4e832627b4f6",
+            "sha1": "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3",
+            "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "sha512": "ee26b0dd4af7e749aa1a8ee3c10ae9923f618980772e473f8819a5d4940e0db27ac185f8a0e1d5f84f88bc887fd67b143732c304cc5fa9ad8e6f57f50028a8ff",
+            "pulp_created": "2026-12-20T00:00:00Z"
+        })],
+        content_units: vec![
+            json!({
+                "pulp_href": "/pulp/api/v3/content/file/files/c-1/",
+                "relative_path": "hello.txt",
+                "sha256": "deadbeef",
+                "artifact": "/pulp/api/v3/artifacts/art-1/",
+                "size": 12
+            }),
+            json!({
+                "pulp_href": "/pulp/api/v3/content/maven/artifact/mvn-art-1/",
+                "group_id": "com.acme",
+                "artifact_id": "demo",
+                "version": "1.0.0",
+                "filename": "demo-1.0.0.jar",
+                "artifact": "/pulp/api/v3/artifacts/art-1/",
+                "pulp_created": "2026-12-20T01:00:00Z"
+            }),
+        ],
+        ..Default::default()
+    }));
+
+    let app = Router::new()
+        .route("/pulp/api/v3/status/", get(mock_status))
+        .route("/pulp/api/v3/docs/api.json", get(mock_openapi))
+        .route("/pulp/api/v3/users/", get(mock_list_users).post(mock_create_user))
+        .route(
+            "/pulp/api/v3/users/{id}/",
+            get(mock_get_user).patch(mock_patch_user).delete(mock_delete_user),
+        )
+        .route(
+            "/pulp/api/v3/users/{id}/roles/",
+            get(mock_list_user_roles).post(mock_add_user_role),
+        )
+        .route(
+            "/pulp/api/v3/users/{id}/roles/{rid}/",
+            axum::routing::delete(mock_delete_user_role),
+        )
+        .route("/pulp/api/v3/groups/", get(mock_list_groups).post(mock_create_group))
+        .route("/pulp/api/v3/groups/{id}/", get(mock_get_group))
+        .route(
+            "/pulp/api/v3/groups/{id}/users/",
+            get(mock_list_group_users).post(mock_add_group_user),
+        )
+        .route(
+            "/pulp/api/v3/groups/{id}/users/{uid}/",
+            axum::routing::delete(mock_remove_group_user),
+        )
+        .route("/pulp/api/v3/roles/", get(mock_list_roles).post(mock_create_role))
+        .route(
+            "/pulp/api/v3/repositories/{plugin}/{flavor}/",
+            get(mock_list_repos).post(mock_create_repo),
+        )
+        .route(
+            "/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/",
+            get(mock_get_repo).patch(mock_patch_repo).delete(mock_delete_repo),
+        )
+        .route(
+            "/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/versions/",
+            get(mock_repo_versions),
+        )
+        .route(
+            "/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/modify/",
+            post(mock_modify_repo),
+        )
+        .route(
+            "/pulp/api/v3/distributions/{plugin}/{flavor}/",
+            get(mock_list_distributions).post(mock_create_distribution),
+        )
+        .route(
+            "/pulp/api/v3/content/{plugin}/{ctype}/",
+            get(mock_list_content).post(mock_create_content),
+        )
+        .route(
+            "/pulp/api/v3/content/{plugin}/{ctype}/{id}/",
+            get(mock_get_content),
+        )
+        .route(
+            "/pulp/api/v3/artifacts/",
+            get(mock_list_artifacts).post(mock_create_artifact),
+        )
+        .route("/pulp/api/v3/artifacts/{id}/", get(mock_get_artifact))
+        .route("/pulp/api/v3/uploads/", post(mock_init_upload))
+        .route("/pulp/api/v3/uploads/{id}/", put(mock_put_upload_chunk))
+        .route("/pulp/api/v3/uploads/{id}/commit/", post(mock_commit_upload))
+        .route("/pulp/api/v3/tasks/", get(mock_list_tasks))
+        .route("/pulp/api/v3/tasks/{id}/", get(mock_get_task))
+        .route("/pulp/api/v3/domains/", get(mock_empty_page))
+        .route("/pulp/api/v3/contentguards/", get(mock_empty_page))
+        .route("/pulp/api/v3/signing-services/", get(mock_empty_page))
+        .route("/pulp/api/v3/cargo/tokens/", get(mock_empty_page))
+        .route("/token/", get(mock_docker_token))
+        .route("/v2/", get(mock_docker_v2_base))
+        .route("/v2/{*path}", any(mock_docker_v2_any))
+        .with_state(Arc::clone(&state));
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (base_url, state)
+}
+
+fn record_headers(st: &mut MockPulpState, headers: &HeaderMap) {
+    if let Some(u) = headers.get("x-remote-user").and_then(|v| v.to_str().ok()) {
+        st.seen_remote_users.push(u.to_string());
+    }
+    if let Some(s) = headers.get("x-proxy-secret").and_then(|v| v.to_str().ok()) {
+        st.seen_proxy_secrets.push(s.to_string());
+    }
+}
+
+async fn mock_status(State(s): State<Arc<Mutex<MockPulpState>>>, headers: HeaderMap) -> Json<Value> {
+    let mut st = s.lock().unwrap();
+    record_headers(&mut st, &headers);
+    Json(json!({
+        "versions": [
+            { "component": "core", "version": "3.60.0" },
+            { "component": "container", "version": "2.22.0" },
+            { "component": "deb", "version": "3.4.0" },
+            { "component": "rust", "version": "0.1.0" },
+            { "component": "maven", "version": "0.9.0" },
+            { "component": "rpm", "version": "3.27.0" },
+            { "component": "python", "version": "3.12.0" },
+            { "component": "file", "version": "1.16.0" }
+        ],
+        "online_workers": [{ "name": "worker-1" }],
+        "online_content_apps": [{ "name": "content-1" }],
+        "database_connection": { "connected": true },
+        "redis_connection": { "connected": true },
+        "storage": { "used": 1073741824 },
+        "domain_enabled": false
+    }))
+}
+
+async fn mock_openapi() -> Json<Value> {
+    Json(json!({
+        "paths": {
+            "/pulp/api/v3/repositories/custompkg/custom/": {},
+            "/pulp/api/v3/content/custompkg/items/": {}
+        }
+    }))
+}
+
+async fn mock_empty_page() -> Json<Value> {
+    Json(json!({ "count": 0, "results": [] }))
+}
+
+async fn mock_list_users(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let mut st = s.lock().unwrap();
+    record_headers(&mut st, &headers);
+
+    // Reject wrong Basic password during login verification tests.
+    if let Some(auth) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(enc) = auth.strip_prefix("Basic ") {
+            let decoded = String::from_utf8(B64_STD.decode(enc).unwrap_or_default()).unwrap_or_default();
+            if decoded == "admin:wrong-pass" {
+                return (StatusCode::UNAUTHORIZED, Json(json!({ "detail": "Invalid credentials" }))).into_response();
+            }
+        }
+    }
+
+    let results: Vec<Value> = st
+        .users
+        .iter()
+        .filter(|u| {
+            if let Some(exact) = q.get("username") {
+                u.get("username").and_then(Value::as_str) == Some(exact.as_str())
+            } else {
+                true
+            }
+        })
+        .cloned()
+        .collect();
+    (StatusCode::OK, Json(json!({ "count": results.len(), "results": results }))).into_response()
+}
+
+async fn mock_create_user(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    record_headers(&mut st, &headers);
+    let id = Uuid::new_v4().to_string();
+    body["pulp_href"] = json!(format!("/pulp/api/v3/users/{id}/"));
+    body["id"] = json!(id);
+    if let Some(map) = body.as_object_mut() {
+        map.remove("password");
+    }
+    st.users.push(body.clone());
+    (StatusCode::CREATED, Json(body))
+}
+
+async fn mock_get_user(State(s): State<Arc<Mutex<MockPulpState>>>, Path(id): Path<String>) -> Response {
+    let st = s.lock().unwrap();
+    let suffix = format!("/{id}/");
+    if let Some(u) = st.users.iter().find(|u| {
+        u.get("pulp_href")
+            .and_then(Value::as_str)
+            .map(|h| h.ends_with(&suffix))
+            .unwrap_or(false)
+    }) {
+        (StatusCode::OK, Json(u.clone())).into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+async fn mock_patch_user(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path(id): Path<String>,
+    Json(patch): Json<Value>,
+) -> Json<Value> {
+    let mut st = s.lock().unwrap();
+    let suffix = format!("/{id}/");
+    if let Some(u) = st.users.iter_mut().find(|u| {
+        u.get("pulp_href")
+            .and_then(Value::as_str)
+            .map(|h| h.ends_with(&suffix))
+            .unwrap_or(false)
+    }) {
+        if let (Some(base), Some(p)) = (u.as_object_mut(), patch.as_object()) {
+            for (k, v) in p {
+                if k != "password" {
+                    base.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        return Json(u.clone());
+    }
+    Json(json!({}))
+}
+
+async fn mock_delete_user(State(s): State<Arc<Mutex<MockPulpState>>>, Path(id): Path<String>) -> StatusCode {
+    let mut st = s.lock().unwrap();
+    let suffix = format!("/{id}/");
+    st.users.retain(|u| {
+        !u.get("pulp_href")
+            .and_then(Value::as_str)
+            .map(|h| h.ends_with(&suffix))
+            .unwrap_or(false)
+    });
+    StatusCode::NO_CONTENT
+}
+
+async fn mock_list_user_roles(State(s): State<Arc<Mutex<MockPulpState>>>, Path(id): Path<String>) -> Json<Value> {
+    let st = s.lock().unwrap();
+    let roles = st.user_roles.get(&id).cloned().unwrap_or_default();
+    Json(json!({ "count": roles.len(), "results": roles }))
+}
+
+async fn mock_add_user_role(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    let rid = Uuid::new_v4().to_string();
+    let entry = json!({
+        "pulp_href": format!("/pulp/api/v3/users/{id}/roles/{rid}/"),
+        "role": body["role"],
+        "content_object": body["content_object"]
+    });
+    st.user_roles.entry(id).or_default().push(entry.clone());
+    (StatusCode::CREATED, Json(entry))
+}
+
+async fn mock_delete_user_role(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((id, rid)): Path<(String, String)>,
+) -> StatusCode {
+    let mut st = s.lock().unwrap();
+    let suffix = format!("/{rid}/");
+    if let Some(list) = st.user_roles.get_mut(&id) {
+        list.retain(|r| {
+            !r.get("pulp_href")
+                .and_then(Value::as_str)
+                .map(|h| h.ends_with(&suffix))
+                .unwrap_or(false)
+        });
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn mock_list_groups(State(s): State<Arc<Mutex<MockPulpState>>>) -> Json<Value> {
+    let st = s.lock().unwrap();
+    Json(json!({ "count": st.groups.len(), "results": st.groups }))
+}
+
+async fn mock_create_group(State(s): State<Arc<Mutex<MockPulpState>>>, Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    let id = Uuid::new_v4().to_string();
+    let entry = json!({ "pulp_href": format!("/pulp/api/v3/groups/{id}/"), "name": body["name"] });
+    st.groups.push(entry.clone());
+    (StatusCode::CREATED, Json(entry))
+}
+
+async fn mock_get_group(State(s): State<Arc<Mutex<MockPulpState>>>, Path(id): Path<String>) -> Response {
+    let st = s.lock().unwrap();
+    let href = format!("/pulp/api/v3/groups/{id}/");
+    if let Some(g) = st.groups.iter().find(|g| g["pulp_href"].as_str() == Some(&href)) {
+        (StatusCode::OK, Json(g.clone())).into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+async fn mock_list_group_users(State(s): State<Arc<Mutex<MockPulpState>>>, Path(id): Path<String>) -> Json<Value> {
+    let st = s.lock().unwrap();
+    let usernames = st.group_users.get(&id).cloned().unwrap_or_default();
+    let results: Vec<Value> = st
+        .users
+        .iter()
+        .filter(|u| {
+            u["username"]
+                .as_str()
+                .is_some_and(|n| usernames.iter().any(|x| x == n))
+        })
+        .cloned()
+        .collect();
+    Json(json!({ "count": results.len(), "results": results }))
+}
+
+async fn mock_add_group_user(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    let uname = body["username"].as_str().unwrap_or("").to_string();
+    let entry = st.group_users.entry(id).or_default();
+    if !entry.contains(&uname) {
+        entry.push(uname.clone());
+    }
+    (StatusCode::CREATED, Json(json!({ "username": uname })))
+}
+
+async fn mock_remove_group_user(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((id, uid)): Path<(String, String)>,
+) -> StatusCode {
+    let mut st = s.lock().unwrap();
+    let suffix = format!("/{uid}/");
+    let target_uname = st
+        .users
+        .iter()
+        .find(|u| u["pulp_href"].as_str().is_some_and(|h| h.ends_with(&suffix)))
+        .and_then(|u| u["username"].as_str())
+        .map(ToString::to_string);
+    if let (Some(list), Some(uname)) = (st.group_users.get_mut(&id), target_uname) {
+        list.retain(|x| x != &uname);
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn mock_list_roles(State(s): State<Arc<Mutex<MockPulpState>>>) -> Json<Value> {
+    let st = s.lock().unwrap();
+    Json(json!({ "count": st.roles.len(), "results": st.roles }))
+}
+
+async fn mock_create_role(State(s): State<Arc<Mutex<MockPulpState>>>, Json(mut body): Json<Value>) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    let id = Uuid::new_v4().to_string();
+    body["pulp_href"] = json!(format!("/pulp/api/v3/roles/{id}/"));
+    body["locked"] = json!(false);
+    st.roles.push(body.clone());
+    (StatusCode::CREATED, Json(body))
+}
+
+async fn mock_list_repos(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, flavor)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    let mut st = s.lock().unwrap();
+    record_headers(&mut st, &headers);
+    let prefix = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/");
+    let results: Vec<Value> = st
+        .repos
+        .iter()
+        .filter(|r| {
+            r.get("pulp_href")
+                .and_then(Value::as_str)
+                .map(|h| h.starts_with(&prefix))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    Json(json!({ "count": results.len(), "results": results }))
+}
+
+async fn mock_create_repo(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, flavor)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    record_headers(&mut st, &headers);
+    let id = Uuid::new_v4().to_string();
+    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/");
+    body["pulp_href"] = json!(href);
+    body["latest_version_href"] = json!(format!("{href}versions/0/"));
+    st.repos.push(body.clone());
+    (StatusCode::CREATED, Json(body))
+}
+
+async fn mock_get_repo(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, flavor, id)): Path<(String, String, String)>,
+) -> Response {
+    let st = s.lock().unwrap();
+    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/");
+    if let Some(r) = st.repos.iter().find(|r| r.get("pulp_href").and_then(Value::as_str) == Some(&href)) {
+        (StatusCode::OK, Json(r.clone())).into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+async fn mock_patch_repo(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, flavor, id)): Path<(String, String, String)>,
+    Json(patch): Json<Value>,
+) -> Response {
+    let mut st = s.lock().unwrap();
+    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/");
+    if let Some(r) = st.repos.iter_mut().find(|r| r.get("pulp_href").and_then(Value::as_str) == Some(&href)) {
+        if let (Some(base), Some(p)) = (r.as_object_mut(), patch.as_object()) {
+            for (k, v) in p {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+        (StatusCode::OK, Json(r.clone())).into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+async fn mock_delete_repo(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, flavor, id)): Path<(String, String, String)>,
+) -> StatusCode {
+    let mut st = s.lock().unwrap();
+    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/");
+    st.repos.retain(|r| r.get("pulp_href").and_then(Value::as_str) != Some(&href));
+    StatusCode::NO_CONTENT
+}
+
+async fn mock_repo_versions(Path((plugin, flavor, id)): Path<(String, String, String)>) -> Json<Value> {
+    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/versions/1/");
+    Json(json!({
+        "count": 1,
+        "results": [{
+            "pulp_href": href,
+            "number": 1,
+            "pulp_created": "2026-12-20T00:00:00Z",
+            "content_summary": { "added": { "items": { "count": 1 } }, "removed": {}, "present": { "items": { "count": 1 } } }
+        }]
+    }))
+}
+
+async fn mock_modify_repo(State(s): State<Arc<Mutex<MockPulpState>>>) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    let tid = Uuid::new_v4().to_string();
+    let thref = format!("/pulp/api/v3/tasks/{tid}/");
+    st.tasks.insert(
+        tid,
+        json!({
+            "pulp_href": thref,
+            "name": "pulpcore.app.tasks.repository.add_and_remove",
+            "state": "completed",
+            "created_resources": []
+        }),
+    );
+    (StatusCode::ACCEPTED, Json(json!({ "task": thref })))
+}
+
+async fn mock_list_distributions(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, flavor)): Path<(String, String)>,
+) -> Json<Value> {
+    let st = s.lock().unwrap();
+    let prefix = format!("/pulp/api/v3/distributions/{plugin}/{flavor}/");
+    let results: Vec<Value> = st
+        .distributions
+        .iter()
+        .filter(|d| d["pulp_href"].as_str().is_some_and(|h| h.starts_with(&prefix)))
+        .cloned()
+        .collect();
+    Json(json!({ "count": results.len(), "results": results }))
+}
+
+async fn mock_create_distribution(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, flavor)): Path<(String, String)>,
+    Json(mut body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    let id = Uuid::new_v4().to_string();
+    let bp = body["base_path"].as_str().unwrap_or("").to_string();
+    body["pulp_href"] = json!(format!("/pulp/api/v3/distributions/{plugin}/{flavor}/{id}/"));
+    body["base_url"] = json!(format!("{}/pulp/content/{bp}/", st.base_url));
+    st.distributions.push(body.clone());
+    (StatusCode::CREATED, Json(body))
+}
+
+async fn mock_list_content(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, ctype)): Path<(String, String)>,
+) -> Json<Value> {
+    let st = s.lock().unwrap();
+    let prefix = format!("/pulp/api/v3/content/{plugin}/{ctype}/");
+    let results: Vec<Value> = st
+        .content_units
+        .iter()
+        .filter(|c| c["pulp_href"].as_str().is_some_and(|h| h.starts_with(&prefix)))
+        .cloned()
+        .collect();
+    Json(json!({ "count": results.len(), "results": results }))
+}
+
+async fn mock_get_content(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, ctype, id)): Path<(String, String, String)>,
+) -> Response {
+    let st = s.lock().unwrap();
+    let href = format!("/pulp/api/v3/content/{plugin}/{ctype}/{id}/");
+    if let Some(c) = st.content_units.iter().find(|c| c["pulp_href"].as_str() == Some(&href)) {
+        (StatusCode::OK, Json(c.clone())).into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+async fn mock_get_artifact(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path(id): Path<String>,
+) -> Response {
+    let st = s.lock().unwrap();
+    let href = format!("/pulp/api/v3/artifacts/{id}/");
+    if let Some(a) = st.artifacts.iter().find(|a| a["pulp_href"].as_str() == Some(&href)) {
+        (StatusCode::OK, Json(a.clone())).into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+async fn mock_create_content(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, ctype)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    record_headers(&mut st, &headers);
+    let id = Uuid::new_v4().to_string();
+    let href = format!("/pulp/api/v3/content/{plugin}/{ctype}/{id}/");
+    body["pulp_href"] = json!(href);
+    st.content_units.push(body.clone());
+    (StatusCode::CREATED, Json(body))
+}
+
+async fn mock_list_artifacts(State(s): State<Arc<Mutex<MockPulpState>>>) -> Json<Value> {
+    let st = s.lock().unwrap();
+    Json(json!({ "count": st.artifacts.len(), "results": st.artifacts }))
+}
+
+async fn mock_create_artifact(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    headers: HeaderMap,
+    mut multipart: axum::extract::Multipart,
+) -> (StatusCode, Json<Value>) {
+    let mut size: u64 = 0;
+    let mut sha = String::new();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        match field.name() {
+            Some("file") => {
+                let bytes = field.bytes().await.unwrap_or_default();
+                size = bytes.len() as u64;
+            }
+            Some("sha256") => sha = field.text().await.unwrap_or_default(),
+            _ => {}
+        }
+    }
+    let mut st = s.lock().unwrap();
+    record_headers(&mut st, &headers);
+    let id = Uuid::new_v4().to_string();
+    let art = json!({
+        "pulp_href": format!("/pulp/api/v3/artifacts/{id}/"),
+        "size": size,
+        "sha256": sha
+    });
+    st.artifacts.push(art.clone());
+    (StatusCode::CREATED, Json(art))
+}
+
+async fn mock_init_upload(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    st.chunked_upload_count += 1;
+    let id = Uuid::new_v4().to_string();
+    st.uploads.insert(id.clone(), Vec::new());
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "pulp_href": format!("/pulp/api/v3/uploads/{id}/"),
+            "size": body["size"]
+        })),
+    )
+}
+
+async fn mock_put_upload_chunk(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path(id): Path<String>,
+    mut multipart: axum::extract::Multipart,
+) -> Json<Value> {
+    let mut chunk = Vec::new();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name() == Some("file") {
+            chunk = field.bytes().await.unwrap_or_default().to_vec();
+        }
+    }
+    let mut st = s.lock().unwrap();
+    st.uploads.entry(id.clone()).or_default().extend(chunk);
+    Json(json!({ "pulp_href": format!("/pulp/api/v3/uploads/{id}/") }))
+}
+
+async fn mock_commit_upload(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    let bytes = st.uploads.remove(&id).unwrap_or_default();
+    let aid = Uuid::new_v4().to_string();
+    let ahref = format!("/pulp/api/v3/artifacts/{aid}/");
+    st.artifacts.push(json!({
+        "pulp_href": ahref,
+        "size": bytes.len(),
+        "sha256": body["sha256"]
+    }));
+    let tid = Uuid::new_v4().to_string();
+    let thref = format!("/pulp/api/v3/tasks/{tid}/");
+    st.tasks.insert(
+        tid,
+        json!({
+            "pulp_href": thref,
+            "name": "pulpcore.app.tasks.upload.commit",
+            "state": "completed",
+            "created_resources": [ahref]
+        }),
+    );
+    (StatusCode::ACCEPTED, Json(json!({ "task": thref })))
+}
+
+async fn mock_list_tasks(State(s): State<Arc<Mutex<MockPulpState>>>) -> Json<Value> {
+    let st = s.lock().unwrap();
+    let results: Vec<Value> = st.tasks.values().cloned().collect();
+    Json(json!({ "count": results.len(), "results": results }))
+}
+
+async fn mock_get_task(State(s): State<Arc<Mutex<MockPulpState>>>, Path(id): Path<String>) -> Response {
+    let st = s.lock().unwrap();
+    if let Some(t) = st.tasks.get(&id) {
+        (StatusCode::OK, Json(t.clone())).into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+async fn mock_docker_token(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let mut st = s.lock().unwrap();
+    record_headers(&mut st, &headers);
+    let user = headers
+        .get("x-remote-user")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("anonymous");
+    let token = format!("mock-docker-jwt-for-{user}");
+    Json(json!({
+        "token": token,
+        "access_token": token,
+        "service": q.get("service").cloned().unwrap_or_default(),
+        "expires_in": 900
+    }))
+}
+
+async fn mock_docker_v2_base(headers: HeaderMap) -> Response {
+    if headers.get(AUTHORIZATION).is_some() {
+        (StatusCode::OK, Json(json!({}))).into_response()
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            [(WWW_AUTHENTICATE, r#"Bearer realm="http://internal-pulp/token/",service="internal""#)],
+            Json(json!({})),
+        )
+            .into_response()
+    }
+}
+
+async fn mock_docker_v2_any(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path(path): Path<String>,
+) -> Response {
+    let base_url = s.lock().unwrap().base_url.clone();
+    if path.ends_with("/blobs/uploads/") {
+        let loc = format!("{base_url}/v2/demo/app/blobs/uploads/upload-123");
+        return (StatusCode::ACCEPTED, [(LOCATION, loc)], Body::empty()).into_response();
+    }
+    if path.ends_with("/manifests/latest") {
+        return (
+            StatusCode::OK,
+            [(CONTENT_TYPE, "application/vnd.docker.distribution.manifest.v2+json")],
+            Json(json!({ "schemaVersion": 2, "mediaType": "application/vnd.docker.distribution.manifest.v2+json" })),
+        )
+            .into_response();
+    }
+    (StatusCode::OK, Json(json!({ "path": path }))).into_response()
+}
+
+// =========================================================================
+// Mock OIDC Provider (RSA256 + Discovery + JWKS + Signed ID Token)
+// =========================================================================
+
+struct MockOidcState {
+    issuer: String,
+    encoding_key: EncodingKey,
+    jwks: Value,
+    last_nonce: Mutex<Option<String>>,
+}
+
+async fn start_mock_oidc() -> (String, Arc<MockOidcState>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let issuer = format!("http://{addr}");
+
+    let mut rng = rand::thread_rng();
+    let priv_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+    let pub_key = priv_key.to_public_key();
+    let pem = priv_key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
+    let encoding_key = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
+
+    let n = URL_SAFE_NO_PAD.encode(pub_key.n().to_bytes_be());
+    let e = URL_SAFE_NO_PAD.encode(pub_key.e().to_bytes_be());
+    let jwks = json!({
+        "keys": [{
+            "kty": "RSA",
+            "use": "sig",
+            "alg": "RS256",
+            "kid": "test-key-1",
+            "n": n,
+            "e": e
+        }]
+    });
+
+    let state = Arc::new(MockOidcState {
+        issuer: issuer.clone(),
+        encoding_key,
+        jwks,
+        last_nonce: Mutex::new(None),
+    });
+
+    let app = Router::new()
+        .route("/.well-known/openid-configuration", get(oidc_discovery))
+        .route("/jwks.json", get(oidc_jwks))
+        .route("/token", post(oidc_token))
+        .with_state(Arc::clone(&state));
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (issuer, state)
+}
+
+async fn oidc_discovery(State(s): State<Arc<MockOidcState>>) -> Json<Value> {
+    Json(json!({
+        "issuer": s.issuer,
+        "authorization_endpoint": format!("{}/auth", s.issuer),
+        "token_endpoint": format!("{}/token", s.issuer),
+        "jwks_uri": format!("{}/jwks.json", s.issuer),
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": ["RS256"],
+        "scopes_supported": ["openid", "profile", "email"],
+        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"]
+    }))
+}
+
+async fn oidc_jwks(State(s): State<Arc<MockOidcState>>) -> Json<Value> {
+    Json(s.jwks.clone())
+}
+
+async fn oidc_token(State(s): State<Arc<MockOidcState>>) -> Json<Value> {
+    let nonce = s.last_nonce.lock().unwrap().clone().unwrap_or_default();
+    let now = Utc::now();
+    let claims = json!({
+        "iss": s.issuer,
+        "sub": "oidc-sub-alice",
+        "aud": "pulp-ui-test",
+        "exp": (now + Duration::minutes(10)).timestamp(),
+        "iat": now.timestamp(),
+        "nonce": nonce,
+        "preferred_username": "alice",
+        "email": "alice@example.com",
+        "name": "Alice OIDC",
+        "groups": ["pulp-admins"]
+    });
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-key-1".to_string());
+    let id_token = encode(&header, &claims, &s.encoding_key).unwrap();
+    Json(json!({
+        "access_token": "mock-access-token",
+        "token_type": "Bearer",
+        "expires_in": 600,
+        "id_token": id_token
+    }))
+}
+
+// =========================================================================
+// Helper to build app + perform Basic login and extract cookie + CSRF
+// =========================================================================
+
+async fn build_test_app(config: Config) -> (Router, AppState) {
+    init_crypto();
+    let store = Store::connect(&config.database_url).await.unwrap();
+    let state = AppState::new(Arc::new(config), store).unwrap();
+    let router = build_router(state.clone());
+    (router, state)
+}
+
+async fn login_and_get_cookie_csrf(app: &Router, state: &AppState) -> (String, String) {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/login/basic")
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("username=admin&password=admin-pass"))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    let set_cookie = resp
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+    let session_id = cookie_pair.split_once('=').unwrap().1;
+    let sess = state.store.get_session(session_id).await.unwrap().unwrap();
+    (cookie_pair, sess.csrf_token)
+}
+
+// =========================================================================
+// Unit Tests
+// =========================================================================
+
+#[test]
+fn unit_crypto_roundtrip_and_api_keys() {
+    let secret = "super-secret-session-key-1234567890";
+    let enc = encrypt_string(secret, "pulp-password-!@#").unwrap();
+    assert_ne!(enc, "pulp-password-!@#");
+    let dec = decrypt_string(secret, &enc).unwrap();
+    assert_eq!(dec, "pulp-password-!@#");
+
+    let (raw, prefix, hash) = generate_api_key().unwrap();
+    assert!(raw.starts_with("pui_"));
+    assert_eq!(extract_prefix(&raw), Some(prefix.as_str()));
+    assert!(verify_api_key_hash(&raw, &hash));
+    assert!(!verify_api_key_hash("pui_deadbeef_wrongsecret0000000000000000000000", &hash));
+}
+
+#[test]
+fn unit_maven_gav_and_dynamic_plugin_discovery() {
+    assert_eq!(
+        maven_relative_path("lib-1.0.pom", None, Some("com.example.core"), Some("lib"), Some("1.0")),
+        "com/example/core/lib/1.0/lib-1.0.pom"
+    );
+    assert_eq!(
+        maven_relative_path("lib-1.0.jar", Some("/custom/path/lib.jar"), Some("a"), Some("b"), Some("1")),
+        "custom/path/lib.jar"
+    );
+
+    let versions = vec![
+        ("container".to_string(), "2.22.0".to_string()),
+        ("deb".to_string(), "3.4.0".to_string()),
+    ];
+    let schema = json!({
+        "paths": {
+            "/pulp/api/v3/repositories/mycustom/v1/": {}
+        }
+    });
+    let plugins = discover_plugins(&versions, Some(&schema));
+    assert!(plugins.iter().any(|p| p.id == "container" && p.installed));
+    assert!(plugins.iter().any(|p| p.id == "deb" && p.installed));
+    assert!(plugins.iter().any(|p| p.id == "mycustom" && p.installed));
+
+    // Verify both SQLite and PostgreSQL migration SQL files exist and are non-empty.
+    let sqlite_sql = std::fs::read_to_string("migrations/sqlite/0001_initial.sql").unwrap();
+    let pg_sql = std::fs::read_to_string("migrations/postgres/0001_initial.sql").unwrap();
+    assert!(sqlite_sql.contains("CREATE TABLE IF NOT EXISTS api_keys"));
+    assert!(pg_sql.contains("TIMESTAMPTZ"));
+}
+
+#[test]
+fn unit_content_tree_builder() {
+    let mvn_jar = content_to_view(
+        "artifact",
+        &json!({
+            "pulp_href": "/pulp/api/v3/content/maven/artifact/1/",
+            "group_id": "com.acme",
+            "artifact_id": "demo",
+            "version": "1.0.0",
+            "filename": "demo-1.0.0.jar"
+        }),
+    );
+    let mvn_pom = content_to_view(
+        "artifact",
+        &json!({
+            "pulp_href": "/pulp/api/v3/content/maven/artifact/2/",
+            "group_id": "com.acme",
+            "artifact_id": "demo",
+            "version": "1.0.0",
+            "filename": "demo-1.0.0.pom"
+        }),
+    );
+    let rows = build_content_tree("maven", "artifact", &[mvn_jar, mvn_pom]);
+    assert_eq!(rows.len(), 6); // com, acme, demo, 1.0.0, jar, pom
+    assert!(rows[0].is_folder && rows[0].label == "com" && rows[0].child_count == 2);
+    assert!(rows[3].is_folder && rows[3].label == "1.0.0" && rows[3].child_count == 2);
+    assert!(!rows[4].is_folder && rows[4].label == "demo-1.0.0.jar" && rows[4].badge == "JAR");
+    assert!(!rows[5].is_folder && rows[5].label == "demo-1.0.0.pom" && rows[5].badge == "POM");
+
+    let deb_pkg = content_to_view(
+        "packages",
+        &json!({
+            "pulp_href": "/pulp/api/v3/content/deb/packages/1/",
+            "relative_path": "pool/h/headscale/headscale_0.30.deb",
+            "package": "headscale",
+            "version": "0.30"
+        }),
+    );
+    let deb_rows = build_content_tree("deb", "packages", &[deb_pkg]);
+    assert_eq!(deb_rows.len(), 4); // pool, h, headscale, .deb
+    assert_eq!(deb_rows[3].badge, "DEB");
+
+    let tag1 = content_to_view("tags", &json!({ "pulp_href": "/pulp/api/v3/content/container/tags/1/", "name": "latest" }));
+    let tag2 = content_to_view("tags", &json!({ "pulp_href": "/pulp/api/v3/content/container/tags/2/", "name": "v1.0.0" }));
+    let tag_rows = build_content_tree("container", "tags", &[tag2, tag1]);
+    assert_eq!(tag_rows.len(), 2);
+    assert_eq!(tag_rows[0].label, "latest");
+    assert_eq!(tag_rows[0].badge, "TAG");
+}
+
+#[tokio::test]
+async fn test_nexus_browse_tree_inspector_search_and_admin_features() {
+    let (pulp_url, pulp_state) = start_mock_pulp().await;
+    let config = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    let (app, state) = build_test_app(config).await;
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+
+    // 1. /browse shows enriched repos with Copy URL button and distribution URL
+    let r = app
+        .clone()
+        .oneshot(Request::get("/browse").header(COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("maven-releases"));
+    assert!(html.contains("Copy URL"));
+    assert!(html.contains("http://pulp-ui.test:8080/pulp/content/maven-releases/"));
+
+    // 2. /browse/maven/maven/mvn-1 renders hierarchical Maven GAV tree
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/browse/maven/maven/mvn-1")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let tree_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    for seg in ["com", "acme", "demo", "1.0.0", "demo-1.0.0.jar"] {
+        assert!(tree_html.contains(seg), "Tree HTML missing '{seg}'");
+    }
+
+    // 3. Asset inspector enriches checksums from linked artifact and returns Maven XML snippet
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/browse/maven/maven/mvn-1/inspect?href=%2Fpulp%2Fapi%2Fv3%2Fcontent%2Fmaven%2Fartifact%2Fmvn-art-1%2F&ct=artifact")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let insp = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(insp.contains("098f6bcd4621d373cade4e832627b4f6")); // MD5
+    assert!(insp.contains("a94a8fe5ccb19ba61c4c0873d391e987982fbbd3")); // SHA-1
+    assert!(insp.contains("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")); // SHA-256
+    assert!(insp.contains("&lt;dependency&gt;"));
+    assert!(insp.contains("com/acme/demo/1.0.0/demo-1.0.0.jar"));
+
+    // 4. Reject invalid / SSRF href on inspector
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/browse/maven/maven/mvn-1/inspect?href=http%3A%2F%2Fevil.test%2Fsecret")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    // 5. /search finds Maven artifact across plugins
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/search?q=demo&format=maven")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let s_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(s_html.contains("com.acme"));
+    assert!(s_html.contains("demo"));
+
+    // 6. Repository PATCH update enforces CSRF and persists description
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/repositories/maven/maven/mvn-1/update")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("description=NoCsrf"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/repositories/maven/maven/mvn-1/update")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={csrf}&description=Updated+Nexus+Description")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    {
+        let st = pulp_state.lock().unwrap();
+        let mvn = st.repos.iter().find(|x| x["name"] == "maven-releases").unwrap();
+        assert_eq!(mvn["description"], "Updated Nexus Description");
+    }
+
+    // 7. Group detail + add/remove member
+    let r = app
+        .clone()
+        .oneshot(Request::get("/groups/g-1").header(COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/groups/g-1/users/add")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={csrf}&username=admin")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(pulp_state.lock().unwrap().group_users.get("g-1").map(|v| v.len()), Some(1));
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/groups/g-1/users/1/remove")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={csrf}")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(pulp_state.lock().unwrap().group_users.get("g-1").map(|v| v.len()), Some(0));
+}
+
+// =========================================================================
+// End-to-End Integration Tests
+// =========================================================================
+
+#[tokio::test]
+async fn test_health_login_dashboard_and_csrf() {
+    let (pulp_url, _pulp_state) = start_mock_pulp().await;
+    let config = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    let (app, state) = build_test_app(config).await;
+
+    // Health & ready endpoints
+    let r = app.clone().oneshot(Request::get("/healthz").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = app.clone().oneshot(Request::get("/readyz").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // Unauthenticated `/` redirects to `/login`
+    let r = app.clone().oneshot(Request::get("/").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(r.headers().get(LOCATION).unwrap(), "/login");
+
+    // Login & dashboard renders all installed plugins
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+    let r = app
+        .clone()
+        .oneshot(Request::get("/").header(COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    for expected in ["Docker / OCI", "Debian / APT", "Cargo / Rust", "Maven", "RPM", "Python / PyPI"] {
+        assert!(html.contains(expected), "Dashboard missing plugin '{expected}'");
+    }
+
+    // Mutating POST without CSRF token must be rejected with 403
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/groups")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("name=bad-group"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // With CSRF token succeeds
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/groups")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={csrf}&name=good-group")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn test_oidc_login_autoprovision_and_remote_user_header() {
+    let (pulp_url, pulp_state) = start_mock_pulp().await;
+    let (oidc_issuer, oidc_state) = start_mock_oidc().await;
+
+    let mut config = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    config.pulp_auth_mode = PulpAuthMode::RemoteUser;
+    config.oidc_enabled = true;
+    config.oidc_issuer_url = Some(oidc_issuer);
+    config.oidc_client_id = Some("pulp-ui-test".into());
+    config.oidc_client_secret = Some("secret".into());
+
+    let (app, state) = build_test_app(config).await;
+
+    // Step 1: start OIDC login -> redirects to mock IdP with state, nonce, PKCE
+    let r = app
+        .clone()
+        .oneshot(Request::get("/auth/oidc/login").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let auth_url = url::Url::parse(r.headers().get(LOCATION).unwrap().to_str().unwrap()).unwrap();
+    let params: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+    let state_val = params["state"].clone();
+    let nonce_val = params["nonce"].clone();
+    assert!(params.contains_key("code_challenge"));
+
+    // Teach mock IdP the nonce expected in the signed ID token
+    *oidc_state.last_nonce.lock().unwrap() = Some(nonce_val);
+
+    // Step 2: complete callback -> creates session & auto-provisions `alice` in Pulp
+    let cb_uri = format!("/auth/oidc/callback?code=mock-code&state={state_val}");
+    let r = app
+        .clone()
+        .oneshot(Request::get(&cb_uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let cookie = r
+        .headers()
+        .get(SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Verify `alice` was auto-provisioned in Pulp & session is admin (group `pulp-admins`)
+    {
+        let st = pulp_state.lock().unwrap();
+        assert!(st.users.iter().any(|u| u["username"] == "alice"));
+    }
+    let session_id = cookie.split_once('=').unwrap().1;
+    let sess = state.store.get_session(session_id).await.unwrap().unwrap();
+    assert_eq!(sess.pulp_username, "alice");
+    assert!(sess.is_admin);
+
+    // Subsequent UI call sends `X-Remote-User: alice` + shared proxy secret
+    let r = app
+        .clone()
+        .oneshot(Request::get("/").header(COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let st = pulp_state.lock().unwrap();
+    assert!(st.seen_remote_users.iter().any(|u| u == "alice"));
+    assert!(st.seen_proxy_secrets.iter().any(|s| s == "test-shared-secret"));
+}
+
+#[tokio::test]
+async fn test_api_keys_proxy_docker_gateway_and_chunked_upload() {
+    let (pulp_url, pulp_state) = start_mock_pulp().await;
+    let public_url = "http://registry.example.test:8080".to_string();
+    let mut config = Config::test_default(pulp_url, public_url.clone());
+    config.pulp_auth_mode = PulpAuthMode::RemoteUser;
+    config.chunk_upload_threshold_mb = 1;
+    config.chunk_size_mb = 1;
+
+    let (app, state) = build_test_app(config).await;
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+
+    // 1. Create a read-only API key via JSON API (bound to alice)
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/api-keys")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "ro-key",
+                        "pulp_username": "alice",
+                        "scopes": ["api:read", "docker:pull"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let ro_json: Value = serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let ro_token = ro_json["token"].as_str().unwrap().to_string();
+    let ro_id = ro_json["id"].as_str().unwrap().to_string();
+    assert!(ro_token.starts_with("pui_"));
+
+    // Verify only Argon2id hash is stored in DB (never raw key)
+    let stored = state.store.get_api_key(&ro_id).await.unwrap().unwrap();
+    assert!(stored.key_hash.starts_with("$argon2"));
+    assert_ne!(stored.key_hash, ro_token);
+
+    // 2. Proxy GET with Bearer API key succeeds & propagates `X-Remote-User: alice`
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/pulp/api/v3/status/")
+                .header(AUTHORIZATION, format!("Bearer {ro_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(pulp_state.lock().unwrap().seen_remote_users.iter().any(|u| u == "alice"));
+
+    // 3. Proxy GET with X-API-Key also works
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/pulp/api/v3/status/")
+                .header("x-api-key", &ro_token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // 4. Read-only key rejected on mutating POST with 403
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/pulp/api/v3/groups/")
+                .header(AUTHORIZATION, format!("Bearer {ro_token}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"name":"nope"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // 5. Docker Registry V2 unauthenticated challenge points to middleware `/token/`
+    let r = app.clone().oneshot(Request::get("/v2/").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let www = r.headers().get(WWW_AUTHENTICATE).unwrap().to_str().unwrap();
+    assert!(www.contains(&format!("realm=\"{public_url}/token/\"")), "Unexpected WWW-Authenticate: {www}");
+
+    // 6. Docker /token/ with pull-only API key succeeds for pull, rejected (403) for push
+    let basic_ro = B64_STD.encode(format!("alice:{ro_token}"));
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/token/?service=registry.example.test:8080&scope=repository:demo/app:pull")
+                .header(AUTHORIZATION, format!("Basic {basic_ro}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let tok_json: Value = serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(tok_json["token"], "mock-docker-jwt-for-alice");
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/token/?service=registry.example.test:8080&scope=repository:demo/app:pull,push")
+                .header(AUTHORIZATION, format!("Basic {basic_ro}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // 7. Docker blob upload `Location` header is rewritten from Pulp URL to middleware PUBLIC_URL
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v2/demo/app/blobs/uploads/")
+                .header(AUTHORIZATION, "Bearer mock-docker-jwt-for-alice")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let loc = r.headers().get(LOCATION).unwrap().to_str().unwrap();
+    assert_eq!(loc, format!("{public_url}/v2/demo/app/blobs/uploads/upload-123"));
+
+    // 8. Revoking the API key immediately invalidates it (401)
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api-keys/{ro_id}/revoke"))
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={csrf}")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/pulp/api/v3/status/")
+                .header(AUTHORIZATION, format!("Bearer {ro_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // 9. Multi-plugin repo creation + large chunked upload (>1 MiB threshold)
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/repositories/new")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={csrf}&plugin_flavor=maven::maven&name=corp-poms")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+
+    let big_payload = vec![b'A'; 1_200_000];
+    let boundary = "----PulpTestBoundary";
+    let mut mp_body = Vec::new();
+    mp_body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{csrf}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"plugin_id\"\r\n\r\nmaven\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"group_id\"\r\n\r\ncom.acme\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"artifact_id\"\r\n\r\nwidget\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"version\"\r\n\r\n1.2.3\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"widget-1.2.3.pom\"\r\nContent-Type: application/xml\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    mp_body.extend_from_slice(&big_payload);
+    mp_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/artifacts/upload")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(pulp_state.lock().unwrap().chunked_upload_count, 1);
+
+    // 10. Users CRUD & RBAC role assignment
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/users")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "_csrf={csrf}&username=bob&password=secret&email=bob@example.com&is_active=on"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let bob_loc = r.headers().get(LOCATION).unwrap().to_str().unwrap().to_string();
+    let bob_id = bob_loc.split('/').nth(2).unwrap().split('?').next().unwrap();
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/users/{bob_id}/roles/add"))
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={csrf}&role=core.admin")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        pulp_state.lock().unwrap().user_roles.get(bob_id).map(|v| v.len()),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn test_trusted_proxy_sso_headers() {
+    let (pulp_url, _pulp_state) = start_mock_pulp().await;
+
+    // 1. Disabled by default: sending Remote-User header must still redirect to /login.
+    let disabled_cfg = Config::test_default(pulp_url.clone(), "http://pulp-ui.test:8080".into());
+    let (disabled_app, _) = build_test_app(disabled_cfg).await;
+    let r = disabled_app
+        .oneshot(
+            Request::get("/")
+                .header("Remote-User", "dawson")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(r.headers().get(LOCATION).unwrap(), "/login");
+
+    // 2. Enabled with shared secret: wrong/missing secret still redirects to /login.
+    let mut cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    cfg.auth_trust_proxy_headers = true;
+    cfg.auth_trust_proxy_secret_header = Some("X-Internal-Proxy-Secret".into());
+    cfg.auth_trust_proxy_secret = Some("proxy-secret-value".into());
+    cfg.oidc_admin_groups = vec!["admin".into()];
+    let (app, state) = build_test_app(cfg).await;
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header("Remote-User", "dawson")
+                .header("X-Remote-Groups", "admin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(r.headers().get(LOCATION).unwrap(), "/login");
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header("Remote-User", "dawson")
+                .header("X-Remote-Groups", "admin")
+                .header("X-Internal-Proxy-Secret", "wrong-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(r.headers().get(LOCATION).unwrap(), "/login");
+
+    // Matching secret + Remote-User creates session, returns 200 OK + Set-Cookie.
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header("Remote-User", "dawson")
+                .header("X-Remote-Email", "dawson@example.com")
+                .header("X-Remote-Groups", "admin,developer")
+                .header("X-Internal-Proxy-Secret", "proxy-secret-value")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let set_cookie = r
+        .headers()
+        .get(SET_COOKIE)
+        .expect("Expected Set-Cookie header")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(set_cookie.starts_with("pulp_ui_session="));
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+    let session_id = cookie_pair.split_once('=').unwrap().1;
+    let sess = state.store.get_session(session_id).await.unwrap().unwrap();
+    assert_eq!(sess.pulp_username, "dawson");
+    assert_eq!(sess.auth_method, "proxy");
+    assert!(sess.is_admin);
+
+    // Subsequent request with cookie + matching proxy headers succeeds without creating a new session.
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/api-keys")
+                .header(COOKIE, &cookie_pair)
+                .header("Remote-User", "dawson")
+                .header("X-Internal-Proxy-Secret", "proxy-secret-value")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(r.headers().get(SET_COOKIE).is_none());
+}

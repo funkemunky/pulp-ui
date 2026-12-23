@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Browse Repositories{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/">Welcome</a>
+  <span>/</span>
+  <span>Browse</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>Browse Repositories</h1>
+    <p>Select a repository to explore its component tree, inspect checksums and metadata, or copy client URLs.</p>
+  </div>
+  <div class="header-actions">
+    <a href="/search" class="btn btn-secondary">Search Components</a>
+    <a href="/artifacts/upload" class="btn btn-secondary">Upload</a>
+    <a href="/repositories/new" class="btn btn-primary">+ Create Repository</a>
+  </div>
+</div>
+
+<div class="card">
+  <form method="get" action="/browse" class="nx-toolbar">
+    <select name="format" onchange="this.form.submit()">
+      <option value="all" {% if selected_format == "all" %}selected{% endif %}>All formats</option>
+      {% for p in all_plugins %}
+        {% if p.installed %}
+        <option value="{{ p.id }}" {% if selected_format == p.id %}selected{% endif %}>{{ p.short_badge }} · {{ p.display_name }}</option>
+        {% endif %}
+      {% endfor %}
+    </select>
+    <input type="text" name="q" value="{{ search }}" placeholder="Filter repositories by name or description..." style="min-width:260px;">
+    <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+    {% if selected_format != "all" || !search.is_empty() %}
+    <a href="/browse" class="btn btn-secondary btn-sm">Clear</a>
+    {% endif %}
+    <span class="nx-toolbar-spacer"></span>
+    <span class="small muted"><strong>{{ repos.len() }}</strong> repositories</span>
+  </form>
+
+  {% if repos.is_empty() %}
+  <div class="empty-state">
+    <p>No repositories matched your filter.</p>
+    <p style="margin-top:10px;"><a href="/repositories/new" class="btn btn-primary btn-sm">Create Repository</a></p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Format</th>
+          <th>Status</th>
+          <th>URL</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in repos %}
+        <tr>
+          <td>
+            <a href="{{ r.browse_url() }}"><strong>{{ r.name }}</strong></a>
+            {% if let Some(desc) = r.description %}
+              {% if !desc.is_empty() %}
+              <div class="small muted">{{ desc }}</div>
+              {% endif %}
+            {% endif %}
+          </td>
+          <td><span class="badge state-{{ r.type_label() }}">{{ r.type_label() }}</span></td>
+          <td>
+            <span class="badge badge-{{ r.plugin_color }}">{{ r.plugin_badge }}</span>
+            <span class="mono xs muted" style="margin-left:4px;">{{ r.format_name() }}</span>
+          </td>
+          <td><span class="badge state-online">Online</span></td>
+          <td>
+            {% if !r.distribution_url.is_empty() %}
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              data-url-modal
+              data-url-modal-title="{{ r.name }} ({{ r.format_name() }})"
+              data-url-modal-url="{{ r.distribution_url }}"
+              data-url-modal-hint="Distribution base path: {{ r.distribution_base_path }}"
+            >Copy URL</button>
+            {% else %}
+            <span class="xs subtle">No distribution</span>
+            {% endif %}
+          </td>
+          <td>
+            <a href="{{ r.browse_url() }}" class="btn btn-primary btn-xs">Browse</a>
+            <a href="/artifacts/upload?plugin={{ r.plugin_id }}&repo={{ r.pulp_href }}" class="btn btn-secondary btn-xs">Upload</a>
+            <a href="{{ r.manage_url() }}" class="btn btn-secondary btn-xs">Manage</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
