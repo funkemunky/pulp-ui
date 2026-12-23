@@ -1506,6 +1506,138 @@ tbody tr.nx-clickable {
 }
 
 /* ==========================================================================
+   Nexus 3 Maven 2 Multi-Asset Upload Form
+   ========================================================================== */
+
+.nx-maven-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  background: var(--bg-surface);
+}
+
+.nx-maven-section-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 9px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.nx-maven-section-header h3 {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.nx-maven-dropbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-toolbar);
+  margin-bottom: 12px;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.nx-maven-dropbar svg {
+  width: 22px;
+  height: 22px;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.nx-maven-dropbar.dragover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.nx-maven-asset-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 11px 13px;
+  background: var(--bg-toolbar);
+  margin-bottom: 10px;
+}
+
+.nx-maven-asset-card:last-child {
+  margin-bottom: 0;
+}
+
+.nx-maven-asset-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 9px;
+  flex-wrap: wrap;
+}
+
+.nx-maven-asset-title {
+  font-size: 12.5px;
+  color: var(--text-strong);
+}
+
+.nx-maven-path-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-maven-asset-grid {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr 0.7fr;
+  gap: 10px;
+  align-items: end;
+}
+
+.nx-maven-asset-grid .form-group {
+  margin-bottom: 0;
+}
+
+.nx-maven-asset-grid input[type="file"] {
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 12px;
+  background: var(--bg-input);
+  color: var(--text-strong);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+
+.nx-maven-pom-banner {
+  margin-bottom: 12px;
+}
+
+.nx-maven-preview-details {
+  margin-top: 6px;
+}
+
+.nx-maven-preview-details summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.nx-maven-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .nx-maven-asset-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
    Badges & Status Pills
    ========================================================================== */
 

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -5,7 +7,13 @@ use crate::auth::crypto::sha256_hex;
 use crate::error::{AppError, AppResult};
 use crate::pulp::auth_strategy::UpstreamAuth;
 use crate::pulp::client::PulpClient;
+use crate::pulp::maven::{
+    generate_maven_pom_xml, maven_asset_filename, maven_asset_relative_path,
+    normalize_maven_extension, parse_pom_coordinates, validate_maven_group_id,
+    validate_maven_token, MavenComponentUploadRequest, MavenUploadOutcome, MavenUploadedAsset,
+};
 use crate::pulp::plugins::{maven_relative_path, PluginSpec, UploadStrategy};
+use crate::pulp::types::format_bytes;
 
 #[derive(Clone, Debug, Default)]
 pub struct UploadMetadata {
@@ -30,25 +38,19 @@ pub struct UploadOutcome {
     pub message: String,
 }
 
-/// Uploads raw bytes into Pulp (auto-switching to the Chunked Upload API for large files),
-/// creates the plugin-appropriate content unit, and attaches it to `repo_href` when provided.
-#[allow(clippy::too_many_arguments)]
-pub async fn upload_artifact_to_repo(
+async fn upload_bytes_as_artifact(
     client: &PulpClient,
-    plugin: Option<&PluginSpec>,
-    repo_href: Option<&str>,
     filename: &str,
     data: Vec<u8>,
-    meta: &UploadMetadata,
     domain: Option<&str>,
     auth: &UpstreamAuth,
-) -> AppResult<UploadOutcome> {
+) -> AppResult<(String, String, u64, bool)> {
     let size = data.len() as u64;
     let sha256 = sha256_hex(&data);
     let threshold_bytes = (client.config().chunk_upload_threshold_mb as u64) * 1024 * 1024;
     let chunk_size = (client.config().chunk_size_mb * 1024 * 1024).max(1024 * 1024);
 
-    let (artifact_href, used_chunked) = if size > threshold_bytes {
+    if size > threshold_bytes {
         let upload_resp = client.init_chunked_upload(size, domain, auth).await?;
         let upload_href = upload_resp
             .get("pulp_href")
@@ -91,13 +93,330 @@ pub async fn upload_artifact_to_repo(
                     "Upload commit task finished without creating an artifact resource".into(),
                 )
             })?;
-        (href, true)
+        Ok((href, sha256, size, true))
     } else {
         let artifact = client
             .create_artifact_bytes(filename, data, Some(&sha256), domain, auth)
             .await?;
-        (artifact.pulp_href, false)
+        Ok((artifact.pulp_href, sha256, size, false))
+    }
+}
+
+fn merge_extra_json(payload: &mut Value, extra_json: Option<&str>) -> AppResult<()> {
+    if let Some(raw_extra) = extra_json.filter(|s| !s.trim().is_empty()) {
+        let extra: Value = serde_json::from_str(raw_extra)
+            .map_err(|e| AppError::BadRequest(format!("Invalid extra JSON fields: {e}")))?;
+        if let (Some(base), Some(extra_map)) = (payload.as_object_mut(), extra.as_object()) {
+            for (k, v) in extra_map {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Create a `pulp_maven` content unit using the synchronous `/upload/` endpoint first
+/// (populating `group_id`, `artifact_id`, `version`, and `filename` from `relative_path`),
+/// falling back to async `/content/maven/artifact/` if `/upload/` returns 404/405.
+async fn create_maven_content_unit(
+    client: &PulpClient,
+    artifact_href: &str,
+    relative_path: &str,
+    extra_json: Option<&str>,
+    domain: Option<&str>,
+    auth: &UpstreamAuth,
+) -> AppResult<(Option<String>, Option<String>)> {
+    let mut payload = json!({
+        "artifact": artifact_href,
+        "relative_path": relative_path,
+    });
+    merge_extra_json(&mut payload, extra_json)?;
+
+    let content_resp: Value = match client
+        .post_json("content/maven/artifact/upload/", domain, auth, &payload)
+        .await
+    {
+        Ok(resp) => resp,
+        Err(AppError::Upstream(404 | 405, _)) => {
+            client
+                .post_json("content/maven/artifact/", domain, auth, &payload)
+                .await?
+        }
+        Err(err) => return Err(err),
     };
+
+    let mut content_href = content_resp
+        .get("pulp_href")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let task_href = content_resp
+        .get("task")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+
+    if content_href.is_none() {
+        if let Some(th) = task_href.as_deref() {
+            let task = client.wait_for_task(th, auth, 120).await?;
+            content_href = task
+                .created_resources
+                .iter()
+                .find(|r| r.contains("/content/"))
+                .cloned();
+        }
+    }
+
+    Ok((content_href, task_href))
+}
+
+struct PlannedMavenAsset {
+    classifier: Option<String>,
+    extension: String,
+    data: Vec<u8>,
+    generated: bool,
+}
+
+/// Upload a Nexus 3-style Maven 2 component (multiple assets sharing GAV coordinates,
+/// optional POM auto-extraction, optional minimal POM generation, and a single atomic
+/// repository version modification).
+pub async fn upload_maven_component(
+    client: &PulpClient,
+    repo_href: Option<&str>,
+    req: &MavenComponentUploadRequest,
+    domain: Option<&str>,
+    auth: &UpstreamAuth,
+) -> AppResult<MavenUploadOutcome> {
+    if req.assets.is_empty() {
+        return Err(AppError::BadRequest(
+            "Please select at least one asset file to upload.".into(),
+        ));
+    }
+
+    let mut seen_keys: HashSet<(String, String)> = HashSet::new();
+    let mut normalized_assets: Vec<PlannedMavenAsset> = Vec::with_capacity(req.assets.len() + 1);
+    let mut primary_pom_idx: Option<usize> = None;
+
+    for (idx, asset) in req.assets.iter().enumerate() {
+        if asset.data.is_empty() {
+            return Err(AppError::BadRequest(format!(
+                "Asset '{}' is empty. Please select a non-empty file.",
+                asset.filename
+            )));
+        }
+        let ext = normalize_maven_extension(&asset.extension)?;
+        let cls = match asset.classifier.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(c) => Some(validate_maven_token("Classifier", c, false)?),
+            None => None,
+        };
+        let key = (
+            cls.as_deref().unwrap_or("").to_ascii_lowercase(),
+            ext.to_ascii_lowercase(),
+        );
+        if !seen_keys.insert(key) {
+            let cls_label = cls.as_deref().unwrap_or("(none)");
+            return Err(AppError::BadRequest(format!(
+                "Duplicate Maven asset for classifier '{cls_label}' and extension '{ext}'. Each asset must have a unique classifier + extension pair."
+            )));
+        }
+        if cls.is_none() && ext.eq_ignore_ascii_case("pom") && primary_pom_idx.is_none() {
+            primary_pom_idx = Some(idx);
+        }
+        normalized_assets.push(PlannedMavenAsset {
+            classifier: cls,
+            extension: ext,
+            data: asset.data.clone(),
+            generated: false,
+        });
+    }
+
+    let has_pom_asset = primary_pom_idx.is_some();
+    let mut raw_group = req
+        .group_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let mut raw_artifact = req
+        .artifact_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let mut raw_version = req
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let mut raw_packaging = req
+        .packaging
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if let Some(pom_idx) = primary_pom_idx {
+        if raw_group.is_none() || raw_artifact.is_none() || raw_version.is_none() {
+            if let Some(parsed) = parse_pom_coordinates(&normalized_assets[pom_idx].data) {
+                if raw_group.is_none() {
+                    raw_group = parsed.group_id;
+                }
+                if raw_artifact.is_none() {
+                    raw_artifact = parsed.artifact_id;
+                }
+                if raw_version.is_none() {
+                    raw_version = parsed.version;
+                }
+                if raw_packaging.is_none() {
+                    raw_packaging = parsed.packaging;
+                }
+            }
+        }
+    }
+
+    let group_id = validate_maven_group_id(
+        raw_group
+            .as_deref()
+            .ok_or_else(|| AppError::BadRequest("Group ID is required (or provide a valid POM file).".into()))?,
+    )?;
+    let artifact_id = validate_maven_token(
+        "Artifact ID",
+        raw_artifact
+            .as_deref()
+            .ok_or_else(|| AppError::BadRequest("Artifact ID is required (or provide a valid POM file).".into()))?,
+        false,
+    )?;
+    let version = validate_maven_token(
+        "Version",
+        raw_version
+            .as_deref()
+            .ok_or_else(|| AppError::BadRequest("Version is required (or provide a valid POM file).".into()))?,
+        true,
+    )?;
+
+    let packaging = match raw_packaging.as_deref() {
+        Some(p) => validate_maven_token("Packaging", p, false)?,
+        None => String::new(),
+    };
+
+    let should_generate_pom = req.generate_pom && !has_pom_asset;
+    if should_generate_pom {
+        let pkg_opt = if packaging.is_empty() {
+            None
+        } else {
+            Some(packaging.as_str())
+        };
+        let pom_xml = generate_maven_pom_xml(&group_id, &artifact_id, &version, pkg_opt);
+        normalized_assets.push(PlannedMavenAsset {
+            classifier: None,
+            extension: "pom".to_string(),
+            data: pom_xml.into_bytes(),
+            generated: true,
+        });
+    }
+
+    let mut uploaded_assets: Vec<MavenUploadedAsset> = Vec::with_capacity(normalized_assets.len());
+    let mut created_content_hrefs: Vec<String> = Vec::new();
+    let mut last_task_href: Option<String> = None;
+
+    for planned in normalized_assets {
+        let canonical_filename = maven_asset_filename(
+            &artifact_id,
+            &version,
+            planned.classifier.as_deref(),
+            &planned.extension,
+        );
+        let rel_path = maven_asset_relative_path(
+            &group_id,
+            &artifact_id,
+            &version,
+            planned.classifier.as_deref(),
+            &planned.extension,
+        );
+
+        let (artifact_href, sha256, size, used_chunked_upload) =
+            upload_bytes_as_artifact(client, &canonical_filename, planned.data, domain, auth).await?;
+
+        let (content_href, content_task_href) = create_maven_content_unit(
+            client,
+            &artifact_href,
+            &rel_path,
+            req.extra_json.as_deref(),
+            domain,
+            auth,
+        )
+        .await?;
+
+        if let Some(ref c_href) = content_href {
+            created_content_hrefs.push(c_href.clone());
+        }
+        if content_task_href.is_some() {
+            last_task_href = content_task_href;
+        }
+
+        uploaded_assets.push(MavenUploadedAsset {
+            filename: canonical_filename,
+            relative_path: rel_path,
+            classifier: planned.classifier.unwrap_or_default(),
+            extension: planned.extension,
+            sha256,
+            size,
+            size_human: format_bytes(size),
+            used_chunked_upload,
+            artifact_href,
+            content_href,
+            generated: planned.generated,
+        });
+    }
+
+    // Atomically add all created Maven content units to the target repository in a single version.
+    if let Some(r_href) = repo_href.map(str::trim).filter(|s| !s.is_empty()) {
+        if !created_content_hrefs.is_empty() {
+            let mod_resp = client
+                .modify_repository(r_href, &created_content_hrefs, &[], auth)
+                .await?;
+            if let Some(task) = mod_resp.get("task").and_then(Value::as_str) {
+                last_task_href = Some(task.to_string());
+            }
+        }
+    }
+
+    let browse_filter = format!("{}/{artifact_id}/{version}", group_id.replace('.', "/"));
+    let count = uploaded_assets.len();
+    let noun = if count == 1 { "asset" } else { "assets" };
+    let message = if should_generate_pom {
+        format!("Uploaded {group_id}:{artifact_id}:{version} ({count} {noun}, including generated POM).")
+    } else {
+        format!("Uploaded {group_id}:{artifact_id}:{version} ({count} {noun}).")
+    };
+
+    Ok(MavenUploadOutcome {
+        group_id,
+        artifact_id,
+        version,
+        packaging,
+        generated_pom: should_generate_pom,
+        assets: uploaded_assets,
+        task_href: last_task_href,
+        message,
+        browse_filter,
+    })
+}
+
+/// Uploads raw bytes into Pulp (auto-switching to the Chunked Upload API for large files),
+/// creates the plugin-appropriate content unit, and attaches it to `repo_href` when provided.
+#[allow(clippy::too_many_arguments)]
+pub async fn upload_artifact_to_repo(
+    client: &PulpClient,
+    plugin: Option<&PluginSpec>,
+    repo_href: Option<&str>,
+    filename: &str,
+    data: Vec<u8>,
+    meta: &UploadMetadata,
+    domain: Option<&str>,
+    auth: &UpstreamAuth,
+) -> AppResult<UploadOutcome> {
+    let (artifact_href, sha256, size, used_chunked) =
+        upload_bytes_as_artifact(client, filename, data, domain, auth).await?;
 
     // If no plugin or target content endpoint applies, return raw artifact upload result.
     let Some(plugin) = plugin else {
@@ -208,16 +527,7 @@ pub async fn upload_artifact_to_repo(
         }
     }
 
-    // Allow power users to pass extra plugin-specific JSON fields.
-    if let Some(raw_extra) = meta.extra_json.as_deref().filter(|s| !s.trim().is_empty()) {
-        let extra: Value = serde_json::from_str(raw_extra)
-            .map_err(|e| AppError::BadRequest(format!("Invalid extra JSON fields: {e}")))?;
-        if let (Some(base), Some(extra_map)) = (payload.as_object_mut(), extra.as_object()) {
-            for (k, v) in extra_map {
-                base.insert(k.clone(), v.clone());
-            }
-        }
-    }
+    merge_extra_json(&mut payload, meta.extra_json.as_deref())?;
 
     let content_resp: Value = client.post_json(content_path, domain, auth, &payload).await?;
 

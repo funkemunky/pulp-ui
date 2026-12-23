@@ -1,23 +1,196 @@
 {% extends "base.html" %}
-{% block title %}Upload Artifact{% endblock %}
+{% block title %}Upload Component{% endblock %}
 {% block content %}
 <div class="nx-breadcrumb">
   <a href="/">Welcome</a>
   <span>/</span>
+  {% if show_repo_picker %}
   <span>Upload</span>
+  {% else %}
+  <a href="/artifacts/upload">Upload</a>
+  <span>/</span>
+  <span>{% if is_maven_mode %}Maven 2{% else %}Package Upload{% endif %}</span>
+  {% endif %}
 </div>
 
 <div class="nx-page-header">
   <div>
-    <h1>Upload Component / Artifact</h1>
-    <p>Upload packages or files to any Pulp repository type. Large files automatically use Pulp's Chunked Upload API.</p>
+    <h1>
+      {% if show_repo_picker %}
+        Upload Component
+      {% else if is_maven_mode %}
+        Upload Maven 2 Component
+      {% else %}
+        Upload Component / Artifact
+      {% endif %}
+    </h1>
+    <p>
+      {% if show_repo_picker %}
+        Select a repository to upload components to, or use the generic raw artifact uploader.
+      {% else if is_maven_mode %}
+        Upload one or more Maven assets (JAR, POM, sources, javadoc, classifiers) under shared GAV coordinates.
+      {% else %}
+        Upload packages or files to any Pulp repository type. Large files automatically use Pulp's Chunked Upload API.
+      {% endif %}
+    </p>
   </div>
-  <a href="/artifacts" class="btn btn-secondary btn-sm">Blob Store / Artifacts</a>
+  <div class="header-actions">
+    {% if !show_repo_picker %}
+    <a href="/artifacts/upload" class="btn btn-secondary btn-sm">← Change repository</a>
+    {% endif %}
+    {% if show_repo_picker %}
+    <a href="/artifacts/upload?mode=generic" class="btn btn-secondary btn-sm">Generic / Raw Artifact Upload</a>
+    {% endif %}
+    <a href="/artifacts" class="btn btn-secondary btn-sm">Blob Store / Artifacts</a>
+  </div>
 </div>
 
 {% if let Some(err) = error %}
 <div class="alert alert-error">{{ err }}</div>
 {% endif %}
+
+{% if show_repo_picker %}
+<div class="card">
+  <div class="card-header">
+    <h2>Select a Repository to Upload To</h2>
+    <span class="xs muted">Choose any repository below to open its format-specific upload form</span>
+  </div>
+  <div class="nx-toolbar">
+    <select id="upload-picker-format">
+      <option value="all">All formats</option>
+      {% for p in plugins %}
+        {% if p.installed && !p.is_container() %}
+        <option value="{{ p.id }}">{{ p.short_badge }} · {{ p.display_name }}</option>
+        {% endif %}
+      {% endfor %}
+    </select>
+    <input id="upload-picker-search" type="text" placeholder="Filter repositories by name..." style="min-width:250px;">
+    <span class="nx-toolbar-spacer"></span>
+    <a href="/artifacts/upload?mode=generic" class="btn btn-secondary btn-sm">Upload without repository →</a>
+  </div>
+
+  {% if repos.is_empty() %}
+  <div class="empty-state">
+    <p>No repositories available yet.</p>
+    <p style="margin-top:10px;">
+      <a href="/repositories/new" class="btn btn-primary btn-sm">+ Create Repository</a>
+      <a href="/artifacts/upload?mode=generic" class="btn btn-secondary btn-sm">Generic Upload</a>
+    </p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table id="upload-repo-picker-table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Format</th>
+          <th>Type</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in repos %}
+          {% if r.plugin_id != "container" %}
+          <tr data-picker-row data-plugin="{{ r.plugin_id }}" data-name="{{ r.name }}">
+            <td>
+              <a href="/artifacts/upload?plugin={{ r.plugin_id }}&repo={{ r.pulp_href }}"><strong>{{ r.name }}</strong></a>
+              {% if let Some(desc) = r.description %}
+                {% if !desc.is_empty() %}
+                <div class="small muted">{{ desc }}</div>
+                {% endif %}
+              {% endif %}
+            </td>
+            <td>
+              <span class="badge badge-{{ r.plugin_color }}">{{ r.plugin_badge }}</span>
+              <span class="mono xs muted" style="margin-left:4px;">{{ r.format_name() }}</span>
+            </td>
+            <td><span class="badge state-{{ r.type_label() }}">{{ r.type_label() }}</span></td>
+            <td>
+              <a href="/artifacts/upload?plugin={{ r.plugin_id }}&repo={{ r.pulp_href }}" class="btn btn-primary btn-xs">Upload →</a>
+            </td>
+          </tr>
+          {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% else if is_maven_mode %}
+
+  {% if let Some(res) = maven_result %}
+  <div class="secret-box">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+      <div>
+        <strong>{{ res.message }}</strong>
+        <div class="xs muted" style="margin-top:4px;">
+          Coordinates: <span class="mono">{{ res.group_id }}:{{ res.artifact_id }}:{{ res.version }}</span>
+          {% if res.generated_pom %} · <span class="badge badge-purple">POM Generated</span>{% endif %}
+        </div>
+      </div>
+      <div class="header-actions">
+        {% if let Some(burl) = res.browse_url %}
+        <a class="btn btn-primary btn-sm" href="{{ burl }}">View it now →</a>
+        {% endif %}
+        {% if let Some(tid) = res.task_id %}
+        <a class="btn btn-secondary btn-sm" href="/tasks/{{ tid }}">Inspect Pulp Task →</a>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="table-wrap" style="margin-top:12px; background:var(--bg-surface); border:1px solid var(--border); border-radius:var(--radius);">
+      <table>
+        <thead>
+          <tr>
+            <th>Asset</th>
+            <th>Maven Path</th>
+            <th>Size</th>
+            <th>SHA-256</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for a in res.assets %}
+          <tr>
+            <td>
+              <strong class="mono xs">{{ a.filename }}</strong>
+              {% if a.generated %}
+              <span class="badge badge-purple" style="margin-left:4px;">Generated</span>
+              {% endif %}
+              {% if !a.classifier.is_empty() %}
+              <span class="badge badge-slate" style="margin-left:4px;">{{ a.classifier }}</span>
+              {% endif %}
+            </td>
+            <td class="mono xs muted">{{ a.relative_path }}</td>
+            <td class="xs">{{ a.size_human }}</td>
+            <td>
+              <span class="mono xs truncate-hash" title="{{ a.sha256 }}">{{ a.sha256 }}</span>
+              <button type="button" class="btn btn-secondary btn-xs" data-copy="{{ a.sha256 }}">Copy</button>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="card" style="max-width: 920px;">
+    <div class="card-header">
+      <h2>
+        <span class="badge badge-purple">MVN</span>
+        <span>Upload Maven 2 Assets</span>
+        {% if !maven_form.selected_repo_name.is_empty() %}
+        <span class="muted xs" style="font-weight:500;">→ {{ maven_form.selected_repo_name }}</span>
+        {% endif %}
+      </h2>
+      <span class="xs muted">Sonatype Nexus 3 workflow</span>
+    </div>
+    <div class="card-body">
+      {% include "maven_upload_form_partial.html" %}
+    </div>
+  </div>
+
+{% else %}
 
 {% if let Some(msg) = result_message %}
 <div class="secret-box">
@@ -116,4 +289,5 @@
     </form>
   </div>
 </div>
+{% endif %}
 {% endblock %}

@@ -8,9 +8,12 @@ use serde_json::{json, Value};
 use crate::auth::{verify_csrf, RequireWebUser};
 use crate::error::{AppError, AppResult};
 use crate::pulp::{
-    content_to_view, id_from_href, str_field, upload_artifact_to_repo, ContentItemView,
-    DistributionSummary, PluginSpec, PublicationSummary, RemoteSummary, RepositorySummary,
-    UploadMetadata,
+    content_to_view, id_from_href, str_field, upload_artifact_to_repo, upload_maven_component,
+    ContentItemView, DistributionSummary, MavenComponentUploadRequest, PluginSpec,
+    PublicationSummary, RemoteSummary, RepositorySummary,
+};
+use crate::routes::artifacts::{
+    build_maven_assets_from_form, parse_upload_multipart, MavenUploadFormCtx,
 };
 use crate::routes::{build_nav_context, record_audit_bg, HtmlTemplate, NavContext};
 use crate::AppState;
@@ -113,6 +116,7 @@ struct RepoDetailTemplate {
     is_push_repo: bool,
     primary_dist_base_path: String,
     primary_dist_url: String,
+    maven_form: MavenUploadFormCtx,
 }
 
 impl RepoDetailTemplate {
@@ -480,6 +484,14 @@ pub async fn repository_detail(
         .map(|f| f.is_push_repo)
         .unwrap_or(false);
     let active_tab = q.tab.unwrap_or_else(|| "content".to_string());
+    let maven_form = MavenUploadFormCtx {
+        action_url: format!("/repositories/{plugin_id}/{flavor}/{id}/upload"),
+        cancel_url: format!("/repositories/{plugin_id}/{flavor}/{id}?tab=content"),
+        show_repo_select: false,
+        selected_repo_href: repo_href.clone(),
+        selected_repo_name: repo_name.clone(),
+        maven_repos: Vec::new(),
+    };
 
     Ok(HtmlTemplate(RepoDetailTemplate {
         nav,
@@ -504,6 +516,7 @@ pub async fn repository_detail(
         is_push_repo,
         primary_dist_base_path,
         primary_dist_url,
+        maven_form,
     })
     .into_response())
 }
@@ -593,56 +606,62 @@ pub async fn upload_to_repository(
     RequireWebUser(user): RequireWebUser,
     Path((plugin_id, flavor, id)): Path<(String, String, String)>,
     headers: HeaderMap,
-    mut multipart: Multipart,
+    multipart: Multipart,
 ) -> AppResult<Response> {
-    let mut csrf_token: Option<String> = None;
-    let mut filename = "artifact.bin".to_string();
-    let mut file_bytes: Option<Vec<u8>> = None;
-    let mut meta = UploadMetadata::default();
-
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| AppError::BadRequest(format!("Multipart error: {e}")))?
-    {
-        let name = field.name().unwrap_or("").to_string();
-        match name.as_str() {
-            "_csrf" => csrf_token = Some(field.text().await.unwrap_or_default()),
-            "file" => {
-                if let Some(fname) = field.file_name() {
-                    if !fname.trim().is_empty() {
-                        filename = fname.trim().to_string();
-                    }
-                }
-                let bytes = field
-                    .bytes()
-                    .await
-                    .map_err(|e| AppError::BadRequest(format!("Failed reading uploaded file: {e}")))?;
-                file_bytes = Some(bytes.to_vec());
-            }
-            "relative_path" => meta.relative_path = non_empty(field.text().await.ok()),
-            "group_id" => meta.group_id = non_empty(field.text().await.ok()),
-            "artifact_id" => meta.artifact_id = non_empty(field.text().await.ok()),
-            "version" => meta.version = non_empty(field.text().await.ok()),
-            "deb_distribution" => meta.deb_distribution = non_empty(field.text().await.ok()),
-            "deb_component" => meta.deb_component = non_empty(field.text().await.ok()),
-            "content_type" => meta.content_type_slug = non_empty(field.text().await.ok()),
-            "extra_json" => meta.extra_json = non_empty(field.text().await.ok()),
-            _ => {}
-        }
-    }
-
-    verify_csrf(&user, csrf_token.as_deref(), &headers)?;
-
-    let data = file_bytes
-        .filter(|b| !b.is_empty())
-        .ok_or_else(|| AppError::BadRequest("Please select a non-empty file to upload".into()))?;
+    let parsed = parse_upload_multipart(multipart).await?;
+    verify_csrf(&user, parsed.csrf_token.as_deref(), &headers)?;
 
     let auth = user.upstream_auth();
     let domain = user.domain_opt();
+    let repo_href = format!("/pulp/api/v3/repositories/{plugin_id}/{flavor}/{id}/");
+
+    if plugin_id == "maven" && parsed.meta.relative_path.is_none() {
+        let assets = build_maven_assets_from_form(&parsed)?;
+        if assets.is_empty() {
+            return Err(AppError::BadRequest(
+                "Please select at least one asset file to upload.".into(),
+            ));
+        }
+        let req = MavenComponentUploadRequest {
+            group_id: parsed.group_id,
+            artifact_id: parsed.artifact_id,
+            version: parsed.version,
+            generate_pom: parsed.generate_pom,
+            packaging: parsed.packaging,
+            assets,
+            extra_json: parsed.meta.extra_json,
+        };
+        let outcome = upload_maven_component(&state.pulp, Some(&repo_href), &req, domain, &auth).await?;
+
+        record_audit_bg(
+            &state,
+            &user,
+            "artifact:upload",
+            &format!(
+                "{repo_href} ({}:{}:{})",
+                outcome.group_id, outcome.artifact_id, outcome.version
+            ),
+            "ok",
+            Some(format!("assets={}", outcome.assets.len())),
+        )
+        .await;
+
+        return Ok(Redirect::to(&format!(
+            "/browse/{plugin_id}/{flavor}/{id}?filter={}&msg={}",
+            urlencoding::encode(&outcome.browse_filter),
+            urlencoding::encode(&outcome.message)
+        ))
+        .into_response());
+    }
+
+    let filename = parsed.legacy_filename;
+    let data = parsed
+        .legacy_file_bytes
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| AppError::BadRequest("Please select a non-empty file to upload".into()))?;
+
     let plugins = state.pulp.plugins(&auth).await;
     let spec = plugins.iter().find(|p| p.id == plugin_id);
-    let repo_href = format!("/pulp/api/v3/repositories/{plugin_id}/{flavor}/{id}/");
 
     let outcome = upload_artifact_to_repo(
         &state.pulp,
@@ -650,7 +669,7 @@ pub async fn upload_to_repository(
         Some(&repo_href),
         &filename,
         data,
-        &meta,
+        &parsed.meta,
         domain,
         &auth,
     )
@@ -813,8 +832,4 @@ pub async fn delete_repository(
 
     record_audit_bg(&state, &user, "repo:delete", &repo_href, "ok", None).await;
     Ok(Redirect::to("/repositories?msg=Repository+deleted").into_response())
-}
-
-fn non_empty(v: Option<String>) -> Option<String> {
-    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }

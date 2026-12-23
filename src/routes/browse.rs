@@ -9,8 +9,8 @@ use crate::error::{AppError, AppResult};
 use crate::pulp::client::compute_distribution_url;
 use crate::pulp::types::format_name_for_plugin;
 use crate::pulp::{
-    build_content_tree, content_to_view, file_badge, format_bytes, str_field, AssetInspectorView,
-    KeyValue, PluginSpec, RepositorySummary, TreeRow,
+    build_content_tree, content_to_view, file_badge, format_bytes, infer_extension_from_filename,
+    str_field, AssetInspectorView, KeyValue, PluginSpec, RepositorySummary, TreeRow,
 };
 use crate::routes::{build_nav_context, HtmlTemplate, NavContext};
 use crate::AppState;
@@ -38,6 +38,7 @@ pub struct BrowseRepoQuery {
     pub version: Option<String>,
     pub content_type: Option<String>,
     pub page: Option<usize>,
+    pub filter: Option<String>,
     pub msg: Option<String>,
     pub kind: Option<String>,
 }
@@ -64,6 +65,7 @@ struct BrowseRepoTemplate {
     distribution_base_path: String,
     selected_version_href: String,
     selected_content_type: String,
+    initial_filter: String,
     versions: Vec<BrowseVersionOption>,
     tree_rows: Vec<TreeRow>,
     item_count: usize,
@@ -304,6 +306,7 @@ pub async fn browse_repository(
         .repo_flavor_spec(&flavor)
         .map(|f| f.is_push_repo)
         .unwrap_or(false);
+    let initial_filter = q.filter.unwrap_or_default();
     let repo_type = if is_push_repo {
         "push"
     } else if !repo_remote.is_empty() {
@@ -327,6 +330,7 @@ pub async fn browse_repository(
         distribution_base_path,
         selected_version_href,
         selected_content_type,
+        initial_filter,
         versions,
         tree_rows,
         item_count,
@@ -644,13 +648,40 @@ fn build_usage_snippet(
     manifest_digest: &str,
 ) -> (String, String) {
     match plugin_id {
-        "maven" => (
-            "Maven Dependency".to_string(),
-            format!(
-                "<dependency>\n  <groupId>{}</groupId>\n  <artifactId>{}</artifactId>\n  <version>{}</version>\n</dependency>",
-                view.group, view.name, view.version
-            ),
-        ),
+        "maven" => {
+            let mut extra = String::new();
+            let prefix = format!("{}-{}", view.name, view.version);
+            let (classifier, ext) = if !view.filename.is_empty() && view.filename.starts_with(&prefix) {
+                let rest = &view.filename[prefix.len()..];
+                let inferred_ext = infer_extension_from_filename(&view.filename);
+                if let Some(after_dash) = rest.strip_prefix('-') {
+                    if let Some(ref ext) = inferred_ext {
+                        let suffix = format!(".{ext}");
+                        let cls = after_dash.strip_suffix(&suffix).filter(|s| !s.is_empty());
+                        (cls.map(ToString::to_string), Some(ext.clone()))
+                    } else {
+                        (None, inferred_ext)
+                    }
+                } else {
+                    (None, inferred_ext)
+                }
+            } else {
+                (None, infer_extension_from_filename(&view.filename))
+            };
+            if let Some(cls) = classifier {
+                extra.push_str(&format!("\n  <classifier>{cls}</classifier>"));
+            }
+            if let Some(ext) = ext.filter(|e| e != "jar") {
+                extra.push_str(&format!("\n  <type>{ext}</type>"));
+            }
+            (
+                "Maven Dependency".to_string(),
+                format!(
+                    "<dependency>\n  <groupId>{}</groupId>\n  <artifactId>{}</artifactId>\n  <version>{}</version>{extra}\n</dependency>",
+                    view.group, view.name, view.version
+                ),
+            )
+        }
         "container" => {
             let repo_ref = if dist_base_path.is_empty() {
                 format!("{docker_host}/<repo>")

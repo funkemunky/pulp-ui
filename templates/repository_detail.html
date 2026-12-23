@@ -181,7 +181,7 @@
 {% endif %}
 
 {% if active_tab == "upload" %}
-<div class="card" style="max-width: 780px;">
+<div class="card" style="max-width: 920px;">
   <div class="card-header"><h2>Upload Artifact to {{ repo_name }}</h2></div>
   <div class="card-body">
     {% if plugin.is_container() %}
@@ -192,6 +192,8 @@
 # Paste a Pulp UI API Key as password (from /api-keys)
 docker tag my-image:latest {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest
 docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
+    {% else if plugin.is_maven() %}
+      {% include "maven_upload_form_partial.html" %}
     {% else %}
     <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/upload" enctype="multipart/form-data">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
@@ -215,14 +217,6 @@ docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
       </div>
       {% endif %}
 
-      {% if plugin.is_maven() %}
-      <div class="form-row">
-        <div class="form-group"><label>Group ID</label><input type="text" name="group_id" placeholder="com.example"></div>
-        <div class="form-group"><label>Artifact ID</label><input type="text" name="artifact_id" placeholder="my-library"></div>
-        <div class="form-group"><label>Version</label><input type="text" name="version" placeholder="1.0.0"></div>
-      </div>
-      {% endif %}
-
       {% if plugin.is_deb() %}
       <div class="form-row">
         <div class="form-group"><label>APT Distribution</label><input type="text" name="deb_distribution" placeholder="bookworm / jammy"></div>
@@ -233,7 +227,7 @@ docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
       {% if plugin.needs_relative_path() %}
       <div class="form-group">
         <label>Relative Path (optional)</label>
-        <input type="text" name="relative_path" placeholder="Defaults to uploaded filename (or derived from Maven GAV)">
+        <input type="text" name="relative_path" placeholder="Defaults to uploaded filename">
       </div>
       {% endif %}
 

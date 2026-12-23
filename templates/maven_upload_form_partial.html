@@ -1,0 +1,156 @@
+<form id="nx-maven-upload-form" method="post" action="{{ maven_form.action_url }}" enctype="multipart/form-data" data-maven-upload-form>
+  <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+  <input type="hidden" name="plugin_id" value="maven">
+  <input type="hidden" name="maven_upload_mode" value="1">
+  {% if !maven_form.show_repo_select %}
+  <input type="hidden" name="repository" value="maven::{{ maven_form.selected_repo_href }}">
+  {% else %}
+  <div class="nx-maven-section">
+    <div class="nx-maven-section-header">
+      <h3>Target Repository</h3>
+      <span class="xs muted">Choose the Maven 2 repository to receive these assets</span>
+    </div>
+    <div class="form-group" style="margin-bottom:0;">
+      <label for="nx-maven-repo-select">Maven Repository</label>
+      <select id="nx-maven-repo-select" name="repository">
+        <option value="">None (upload artifact/content only)</option>
+        {% for r in maven_form.maven_repos %}
+        <option value="maven::{{ r.pulp_href }}" {% if r.pulp_href.as_str() == maven_form.selected_repo_href.as_str() %}selected{% endif %}>{{ r.name }} ({{ r.type_label() }})</option>
+        {% endfor %}
+      </select>
+    </div>
+  </div>
+  {% endif %}
+
+  <div id="nx-maven-validation-error" class="alert alert-error hidden" role="alert"></div>
+
+  <!-- Section 1: Assets -->
+  <div class="nx-maven-section">
+    <div class="nx-maven-section-header">
+      <h3>Assets</h3>
+      <span class="xs muted">Attach one or more files (e.g. JAR, POM, sources, javadoc) under a single component</span>
+    </div>
+
+    <div id="nx-maven-dropbar" class="nx-maven-dropbar" tabindex="0">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+      </svg>
+      <div>
+        <strong>Drop Maven assets here</strong> <span class="muted">or choose files in the rows below</span>
+        <div class="xs muted">Extension, classifier (e.g. <span class="mono">-sources</span>, <span class="mono">-javadoc</span>), and <span class="mono">pom.xml</span> coordinates are auto-detected.</div>
+      </div>
+    </div>
+
+    <div id="nx-maven-assets-list">
+      <div class="nx-maven-asset-card" data-asset-row data-asset-index="0">
+        <div class="nx-maven-asset-header">
+          <strong class="nx-maven-asset-title">Asset 1</strong>
+          <span class="nx-maven-path-preview mono xs muted" data-asset-preview></span>
+          <button type="button" class="btn btn-danger btn-xs hidden" data-remove-asset>Remove</button>
+        </div>
+        <div class="nx-maven-asset-grid">
+          <div class="form-group">
+            <label for="asset_file_0">File</label>
+            <input id="asset_file_0" type="file" name="asset_file_0" data-asset-file accept=".jar,.war,.ear,.pom,.xml,.zip,.tar.gz,.tgz,.asc,.module" required>
+          </div>
+          <div class="form-group">
+            <label for="asset_classifier_0">Classifier <span class="xs muted">(optional)</span></label>
+            <input id="asset_classifier_0" type="text" name="asset_classifier_0" data-asset-classifier placeholder="e.g. sources, javadoc, shaded">
+          </div>
+          <div class="form-group">
+            <label for="asset_extension_0">Extension</label>
+            <input id="asset_extension_0" type="text" name="asset_extension_0" data-asset-extension placeholder="e.g. jar, pom, war" required>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <template id="nx-maven-asset-template">
+      <div class="nx-maven-asset-card" data-asset-row data-asset-index="__IDX__">
+        <div class="nx-maven-asset-header">
+          <strong class="nx-maven-asset-title">Asset</strong>
+          <span class="nx-maven-path-preview mono xs muted" data-asset-preview></span>
+          <button type="button" class="btn btn-danger btn-xs" data-remove-asset>Remove</button>
+        </div>
+        <div class="nx-maven-asset-grid">
+          <div class="form-group">
+            <label for="asset_file___IDX__">File</label>
+            <input id="asset_file___IDX__" type="file" name="asset_file___IDX__" data-asset-file accept=".jar,.war,.ear,.pom,.xml,.zip,.tar.gz,.tgz,.asc,.module" required>
+          </div>
+          <div class="form-group">
+            <label for="asset_classifier___IDX__">Classifier <span class="xs muted">(optional)</span></label>
+            <input id="asset_classifier___IDX__" type="text" name="asset_classifier___IDX__" data-asset-classifier placeholder="e.g. sources, javadoc, shaded">
+          </div>
+          <div class="form-group">
+            <label for="asset_extension___IDX__">Extension</label>
+            <input id="asset_extension___IDX__" type="text" name="asset_extension___IDX__" data-asset-extension placeholder="e.g. jar, pom, war" required>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <div style="margin-top:10px;">
+      <button type="button" id="nx-maven-add-asset" class="btn btn-secondary btn-sm">+ Add another asset</button>
+    </div>
+  </div>
+
+  <!-- Section 2: Component Coordinates -->
+  <div class="nx-maven-section">
+    <div class="nx-maven-section-header">
+      <h3>Component Coordinates</h3>
+      <span class="xs muted">Shared Maven GAV coordinates for all assets in this upload</span>
+    </div>
+
+    <div id="nx-maven-pom-banner" class="nx-maven-pom-banner alert alert-info hidden"></div>
+
+    <div class="form-row">
+      <div class="form-group">
+        <label for="nx-maven-group">Group ID</label>
+        <input id="nx-maven-group" type="text" name="group_id" placeholder="com.example" required>
+      </div>
+      <div class="form-group">
+        <label for="nx-maven-artifact">Artifact ID</label>
+        <input id="nx-maven-artifact" type="text" name="artifact_id" placeholder="my-library" required>
+      </div>
+      <div class="form-group">
+        <label for="nx-maven-version">Version</label>
+        <input id="nx-maven-version" type="text" name="version" placeholder="1.0.0" required>
+      </div>
+    </div>
+
+    <div class="form-row" style="align-items:end;">
+      <div class="form-group">
+        <label class="checkbox-row" for="nx-maven-generate-pom">
+          <input id="nx-maven-generate-pom" type="checkbox" name="generate_pom" checked>
+          <span>Generate a POM file with these coordinates</span>
+        </label>
+        <div class="xs muted" style="margin-top:4px;">Automatically creates and uploads <span class="mono">&lt;artifactId&gt;-&lt;version&gt;.pom</span> alongside your assets.</div>
+      </div>
+      <div class="form-group">
+        <label for="nx-maven-packaging">Packaging <span class="xs muted">(for generated POM)</span></label>
+        <input id="nx-maven-packaging" type="text" name="packaging" list="nx-maven-packaging-list" placeholder="jar">
+        <datalist id="nx-maven-packaging-list">
+          <option value="jar">
+          <option value="war">
+          <option value="ear">
+          <option value="pom">
+          <option value="zip">
+          <option value="maven-plugin">
+          <option value="ejb">
+          <option value="rar">
+          <option value="bundle">
+        </datalist>
+      </div>
+    </div>
+
+    <details id="nx-maven-pom-preview-wrap" class="nx-maven-preview-details">
+      <summary class="xs muted">Preview generated POM XML</summary>
+      <pre id="nx-maven-pom-preview" class="code-block" style="margin-top:8px;"></pre>
+    </details>
+  </div>
+
+  <div class="nx-maven-actions">
+    <button type="submit" id="nx-maven-submit" class="btn btn-primary">Upload</button>
+    <a href="{{ maven_form.cancel_url }}" class="btn btn-secondary">Cancel</a>
+  </div>
+</form>

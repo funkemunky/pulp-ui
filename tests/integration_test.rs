@@ -18,7 +18,11 @@ use pulp_ui::auth::api_keys::verify_api_key_hash;
 use pulp_ui::auth::{extract_prefix, generate_api_key};
 use pulp_ui::config::{Config, PulpAuthMode};
 use pulp_ui::db::Store;
-use pulp_ui::pulp::{build_content_tree, content_to_view, discover_plugins, maven_relative_path};
+use pulp_ui::pulp::{
+    build_content_tree, content_to_view, discover_plugins, generate_maven_pom_xml,
+    infer_extension_from_filename, maven_asset_filename, maven_asset_relative_path,
+    maven_relative_path, parse_pom_coordinates,
+};
 use pulp_ui::{build_router, AppState};
 use rsa::pkcs8::EncodePrivateKey;
 use rsa::traits::PublicKeyParts;
@@ -54,6 +58,7 @@ struct MockPulpState {
     seen_remote_users: Vec<String>,
     seen_proxy_secrets: Vec<String>,
     chunked_upload_count: usize,
+    modify_repo_calls: Vec<Vec<String>>,
 }
 
 async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
@@ -183,6 +188,10 @@ async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
         .route(
             "/pulp/api/v3/distributions/{plugin}/{flavor}/",
             get(mock_list_distributions).post(mock_create_distribution),
+        )
+        .route(
+            "/pulp/api/v3/content/maven/artifact/upload/",
+            post(mock_upload_maven_content),
         )
         .route(
             "/pulp/api/v3/content/{plugin}/{ctype}/",
@@ -582,8 +591,22 @@ async fn mock_repo_versions(Path((plugin, flavor, id)): Path<(String, String, St
     }))
 }
 
-async fn mock_modify_repo(State(s): State<Arc<Mutex<MockPulpState>>>) -> (StatusCode, Json<Value>) {
+async fn mock_modify_repo(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
     let mut st = s.lock().unwrap();
+    let added: Vec<String> = body
+        .get("add_content_units")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    st.modify_repo_calls.push(added);
     let tid = Uuid::new_v4().to_string();
     let thref = format!("/pulp/api/v3/tasks/{tid}/");
     st.tasks.insert(
@@ -668,6 +691,37 @@ async fn mock_get_artifact(
     }
 }
 
+fn populate_maven_fields_from_relative_path(body: &mut Value) {
+    if let Some(rel) = body.get("relative_path").and_then(Value::as_str).map(str::to_string) {
+        let parts: Vec<&str> = rel.trim_start_matches('/').split('/').collect();
+        if parts.len() >= 4 {
+            let filename = parts[parts.len() - 1];
+            let version = parts[parts.len() - 2];
+            let artifact_id = parts[parts.len() - 3];
+            let group_id = parts[..parts.len() - 3].join(".");
+            body["group_id"] = json!(group_id);
+            body["artifact_id"] = json!(artifact_id);
+            body["version"] = json!(version);
+            body["filename"] = json!(filename);
+        }
+    }
+}
+
+async fn mock_upload_maven_content(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut st = s.lock().unwrap();
+    record_headers(&mut st, &headers);
+    populate_maven_fields_from_relative_path(&mut body);
+    let id = Uuid::new_v4().to_string();
+    let href = format!("/pulp/api/v3/content/maven/artifact/{id}/");
+    body["pulp_href"] = json!(href);
+    st.content_units.push(body.clone());
+    (StatusCode::CREATED, Json(body))
+}
+
 async fn mock_create_content(
     State(s): State<Arc<Mutex<MockPulpState>>>,
     Path((plugin, ctype)): Path<(String, String)>,
@@ -676,6 +730,9 @@ async fn mock_create_content(
 ) -> (StatusCode, Json<Value>) {
     let mut st = s.lock().unwrap();
     record_headers(&mut st, &headers);
+    if plugin == "maven" {
+        populate_maven_fields_from_relative_path(&mut body);
+    }
     let id = Uuid::new_v4().to_string();
     let href = format!("/pulp/api/v3/content/{plugin}/{ctype}/{id}/");
     body["pulp_href"] = json!(href);
@@ -1735,4 +1792,309 @@ async fn test_trusted_proxy_sso_headers() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert!(r.headers().get(SET_COOKIE).is_none());
+}
+
+#[test]
+fn unit_maven_pom_parsing_and_generation() {
+    // 1. Direct coordinates + ignoring dependency groupId/artifactId/version
+    let pom_direct = br#"<?xml version="1.0" encoding="UTF-8"?>
+    <!-- Leading comment -->
+    <project xmlns="http://maven.apache.org/POM/4.0.0">
+      <modelVersion>4.0.0</modelVersion>
+      <groupId>com.example.app</groupId>
+      <artifactId>core-sdk</artifactId>
+      <version>2.4.1</version>
+      <packaging>jar</packaging>
+      <dependencies>
+        <dependency>
+          <groupId>org.other</groupId>
+          <artifactId>wrong-dep</artifactId>
+          <version>9.9.9</version>
+        </dependency>
+      </dependencies>
+    </project>"#;
+    let parsed = parse_pom_coordinates(pom_direct).expect("should parse direct POM");
+    assert_eq!(parsed.group_id.as_deref(), Some("com.example.app"));
+    assert_eq!(parsed.artifact_id.as_deref(), Some("core-sdk"));
+    assert_eq!(parsed.version.as_deref(), Some("2.4.1"));
+    assert_eq!(parsed.packaging.as_deref(), Some("jar"));
+
+    // 2. Parent inheritance + properties resolution
+    let pom_parent = br#"<project>
+      <parent>
+        <groupId>org.acme.platform</groupId>
+        <artifactId>parent-pom</artifactId>
+        <version>3.1.0</version>
+      </parent>
+      <artifactId>child-service</artifactId>
+      <packaging>${custom.pkg}</packaging>
+      <properties>
+        <custom.pkg>war</custom.pkg>
+      </properties>
+    </project>"#;
+    let parsed_parent = parse_pom_coordinates(pom_parent).expect("should inherit parent G/V");
+    assert_eq!(parsed_parent.group_id.as_deref(), Some("org.acme.platform"));
+    assert_eq!(parsed_parent.artifact_id.as_deref(), Some("child-service"));
+    assert_eq!(parsed_parent.version.as_deref(), Some("3.1.0"));
+    assert_eq!(parsed_parent.packaging.as_deref(), Some("war"));
+
+    // 3. Unresolved property yields None so caller can fall back or require explicit input
+    let pom_unresolved = br#"<project>
+      <groupId>com.example</groupId>
+      <artifactId>ci-friendly</artifactId>
+      <version>${revision}</version>
+    </project>"#;
+    let parsed_unresolved = parse_pom_coordinates(pom_unresolved).unwrap();
+    assert_eq!(parsed_unresolved.group_id.as_deref(), Some("com.example"));
+    assert_eq!(parsed_unresolved.artifact_id.as_deref(), Some("ci-friendly"));
+    assert_eq!(parsed_unresolved.version, None);
+
+    // 4. POM XML generation & escaping
+    let generated = generate_maven_pom_xml("com.acme&co", "widget<1>", "1.0.0", Some("jar"));
+    assert!(generated.contains("<modelVersion>4.0.0</modelVersion>"));
+    assert!(generated.contains("<groupId>com.acme&amp;co</groupId>"));
+    assert!(generated.contains("<artifactId>widget&lt;1&gt;</artifactId>"));
+    assert!(generated.contains("<version>1.0.0</version>"));
+    assert!(generated.contains("<packaging>jar</packaging>"));
+
+    // 5. Extension inference and Maven layout naming
+    assert_eq!(infer_extension_from_filename("pom.xml").as_deref(), Some("pom"));
+    assert_eq!(infer_extension_from_filename("pkg-1.0.tar.gz").as_deref(), Some("tar.gz"));
+    assert_eq!(infer_extension_from_filename("app-1.0.jar.asc").as_deref(), Some("jar.asc"));
+    assert_eq!(
+        maven_asset_filename("my-lib", "1.0.0", Some("sources"), "jar"),
+        "my-lib-1.0.0-sources.jar"
+    );
+    assert_eq!(
+        maven_asset_relative_path("com.example.core", "my-lib", "1.0.0", None, "pom"),
+        "com/example/core/my-lib/1.0.0/my-lib-1.0.0.pom"
+    );
+}
+
+#[tokio::test]
+async fn test_nexus_maven_multi_asset_upload_flow() {
+    let (pulp_url, pulp_state) = start_mock_pulp().await;
+    let cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    let (app, state) = build_test_app(cfg).await;
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+
+    // 1. GET /artifacts/upload shows Nexus repository picker
+    let r = app
+        .clone()
+        .oneshot(Request::get("/artifacts/upload").header(COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Select a Repository to Upload To"));
+    assert!(html.contains("maven-releases"));
+    assert!(html.contains("starter-files"));
+
+    // 2. GET /artifacts/upload?plugin=maven&repo=... shows Nexus 3 Maven multi-asset form
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/artifacts/upload?plugin=maven&repo=%2Fpulp%2Fapi%2Fv3%2Frepositories%2Fmaven%2Fmaven%2Fmvn-1%2F")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Add another asset"));
+    assert!(html.contains("Generate a POM file with these coordinates"));
+    assert!(html.contains("Packaging"));
+
+    // 3. Multi-asset upload (.jar + -sources.jar + generate_pom=on) creates 3 assets & 1 atomic modify call
+    let boundary = "----NexusMavenMultiAsset";
+    let mut mp = Vec::new();
+    mp.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{csrf}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"plugin_id\"\r\n\r\nmaven\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"maven_upload_mode\"\r\n\r\n1\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"repository\"\r\n\r\nmaven::/pulp/api/v3/repositories/maven/maven/mvn-1/\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"group_id\"\r\n\r\nio.funkemunky\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"artifact_id\"\r\n\r\nawesome-lib\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"version\"\r\n\r\n2.1.0\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"generate_pom\"\r\n\r\non\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"packaging\"\r\n\r\njar\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_file_0\"; filename=\"arbitrary.jar\"\r\nContent-Type: application/java-archive\r\n\r\nPK\x03\x04jarbytes\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_classifier_0\"\r\n\r\n\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_extension_0\"\r\n\r\njar\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_file_2\"; filename=\"arbitrary-src.jar\"\r\nContent-Type: application/java-archive\r\n\r\nPK\x03\x04srcbytes\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_classifier_2\"\r\n\r\nsources\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_extension_2\"\r\n\r\njar\r\n\
+             --{boundary}--\r\n"
+        )
+        .as_bytes(),
+    );
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/artifacts/upload")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .body(Body::from(mp))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Uploaded io.funkemunky:awesome-lib:2.1.0 (3 assets, including generated POM)."));
+    assert!(html.contains("View it now"));
+    assert!(html.contains("io/funkemunky/awesome-lib/2.1.0/awesome-lib-2.1.0.jar"));
+    assert!(html.contains("io/funkemunky/awesome-lib/2.1.0/awesome-lib-2.1.0-sources.jar"));
+    assert!(html.contains("io/funkemunky/awesome-lib/2.1.0/awesome-lib-2.1.0.pom"));
+    assert!(html.contains("Generated"));
+
+    {
+        let st = pulp_state.lock().unwrap();
+        assert_eq!(st.modify_repo_calls.len(), 1);
+        assert_eq!(st.modify_repo_calls[0].len(), 3);
+        assert!(st.content_units.iter().any(|c| {
+            c["group_id"] == "io.funkemunky"
+                && c["artifact_id"] == "awesome-lib"
+                && c["version"] == "2.1.0"
+                && c["filename"] == "awesome-lib-2.1.0.pom"
+        }));
+    }
+
+    // 4. Upload with real POM file + blank GAV inputs auto-extracts parent G/V and suppresses POM generation
+    let pom_xml = r#"<project>
+      <parent><groupId>org.parent</groupId><artifactId>bom</artifactId><version>5.0.0</version></parent>
+      <artifactId>extracted-mod</artifactId>
+    </project>"#;
+    let mut mp_pom = Vec::new();
+    mp_pom.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{csrf}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"plugin_id\"\r\n\r\nmaven\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"maven_upload_mode\"\r\n\r\n1\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"repository\"\r\n\r\nmaven::/pulp/api/v3/repositories/maven/maven/mvn-1/\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"generate_pom\"\r\n\r\non\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_file_0\"; filename=\"pom.xml\"\r\nContent-Type: application/xml\r\n\r\n{pom_xml}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_extension_0\"\r\n\r\npom\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_file_1\"; filename=\"mod.jar\"\r\nContent-Type: application/java-archive\r\n\r\njarpayload\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_extension_1\"\r\n\r\njar\r\n\
+             --{boundary}--\r\n"
+        )
+        .as_bytes(),
+    );
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/artifacts/upload")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .body(Body::from(mp_pom))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Uploaded org.parent:extracted-mod:5.0.0 (2 assets)."));
+    assert_eq!(pulp_state.lock().unwrap().modify_repo_calls.len(), 2);
+    assert_eq!(pulp_state.lock().unwrap().modify_repo_calls[1].len(), 2);
+
+    // 5. Duplicate classifier+extension is rejected cleanly
+    let mut mp_dup = Vec::new();
+    mp_dup.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{csrf}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"plugin_id\"\r\n\r\nmaven\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"maven_upload_mode\"\r\n\r\n1\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"group_id\"\r\n\r\ncom.dup\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"artifact_id\"\r\n\r\ndup\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"version\"\r\n\r\n1.0.0\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_file_0\"; filename=\"a.jar\"\r\n\r\na\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_extension_0\"\r\n\r\njar\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_file_1\"; filename=\"b.jar\"\r\n\r\nb\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_extension_1\"\r\n\r\njar\r\n\
+             --{boundary}--\r\n"
+        )
+        .as_bytes(),
+    );
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/artifacts/upload")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .body(Body::from(mp_dup))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Duplicate Maven asset"));
+
+    // 6. Repository detail Upload tab renders the Nexus Maven partial & POST redirects to /browse/...?filter=...
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/repositories/maven/maven/mvn-1?tab=upload")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Add another asset"));
+
+    let mut mp_repo = Vec::new();
+    mp_repo.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n{csrf}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"group_id\"\r\n\r\ncom.repo\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"artifact_id\"\r\n\r\nstarter\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"version\"\r\n\r\n1.0.0\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"generate_pom\"\r\n\r\non\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_file_0\"; filename=\"starter.jar\"\r\n\r\nstarterbytes\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"asset_extension_0\"\r\n\r\njar\r\n\
+             --{boundary}--\r\n"
+        )
+        .as_bytes(),
+    );
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/repositories/maven/maven/mvn-1/upload")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .body(Body::from(mp_repo))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let loc = r.headers().get(LOCATION).unwrap().to_str().unwrap().to_string();
+    assert!(loc.starts_with("/browse/maven/maven/mvn-1?filter=com%2Frepo%2Fstarter%2F1.0.0"));
+
+    // 7. Following the browse URL pre-fills the tree filter input and displays uploaded assets
+    let r = app
+        .clone()
+        .oneshot(Request::get(&loc).header(COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains(r#"value="com/repo/starter/1.0.0""#));
+    assert!(html.contains("starter-1.0.0.jar"));
+    assert!(html.contains("starter-1.0.0.pom"));
 }
