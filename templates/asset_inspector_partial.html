@@ -12,14 +12,14 @@
 <div class="nx-inspector-section">
   <div class="header-actions">
     {% if !item.download_url.is_empty() %}
-    <a href="{{ item.download_url }}" class="btn btn-primary btn-sm" target="_blank" rel="noopener">Download Asset</a>
+    <a href="{{ item.download_url }}" class="btn btn-primary btn-sm" target="_blank" rel="noopener noreferrer">Download Asset</a>
     <button type="button" class="btn btn-secondary btn-sm" data-copy="{{ item.download_url }}">Copy URL</button>
     {% endif %}
     {% if !item.path.is_empty() %}
     <button type="button" class="btn btn-secondary btn-sm" data-copy="{{ item.path }}">Copy Path</button>
     {% endif %}
     {% if !is_anonymous && !item.artifact_href.is_empty() %}
-    <a href="{{ item.artifact_href }}" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">Blob JSON</a>
+    <a href="{{ item.artifact_href }}" class="btn btn-secondary btn-sm" target="_blank" rel="noopener noreferrer">Blob JSON</a>
     {% endif %}
   </div>
 </div>
@@ -96,7 +96,7 @@
 {% if item.can_delete %}
 <div class="nx-inspector-section">
   <div class="nx-inspector-title">Repository Actions</div>
-  <form method="post" action="/repositories/{{ item.repo_plugin }}/{{ item.repo_flavor }}/{{ item.repo_id }}/content/remove" onsubmit="return confirm('Remove this asset from the repository?');">
+  <form method="post" action="/repositories/{{ item.repo_plugin }}/{{ item.repo_flavor }}/{{ item.repo_id }}/content/remove" data-confirm="Remove this asset from the repository?" data-confirm-action="Delete Asset">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="content_href" value="{{ item.content_href }}">
     <input type="hidden" name="return_to" value="{{ item.return_to }}">

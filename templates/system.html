@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}System & Support{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/system">Administration</a>
-  <span>/</span>
-  <span>System</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">System</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -14,20 +14,21 @@
   </div>
   <div class="header-actions">
     <form method="post" action="/system/plugins/refresh" class="inline-form">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
       <button type="submit" class="btn btn-secondary btn-sm">Refresh Plugin Discovery</button>
     </form>
   </div>
 </div>
 
-<div class="nx-pill-bar">
-  <a href="/system?section=all" class="nx-pill {% if active_section == "all" %}active{% endif %}">Overview (All)</a>
-  <a href="/system?section=info" class="nx-pill {% if active_section == "info" %}active{% endif %}">System Info</a>
-  <a href="/system?section=security" class="nx-pill {% if active_section == "security" %}active{% endif %}">Realms &amp; Auth</a>
-  <a href="/system?section=guards" class="nx-pill {% if active_section == "guards" %}active{% endif %}">Content Guards</a>
-  <a href="/system?section=domains" class="nx-pill {% if active_section == "domains" %}active{% endif %}">Domains</a>
-  <a href="/system?section=api" class="nx-pill {% if active_section == "api" %}active{% endif %}">API Console</a>
-  <a href="/system?section=audit" class="nx-pill {% if active_section == "audit" %}active{% endif %}">Audit Log</a>
-</div>
+<nav class="nx-pill-bar" aria-label="System sections">
+  <a href="/system?section=all" class="nx-pill {% if active_section == "all" %}active{% endif %}" {% if active_section == "all" %}aria-current="page"{% endif %}>Overview (All)</a>
+  <a href="/system?section=info" class="nx-pill {% if active_section == "info" %}active{% endif %}" {% if active_section == "info" %}aria-current="page"{% endif %}>System Info</a>
+  <a href="/system?section=security" class="nx-pill {% if active_section == "security" %}active{% endif %}" {% if active_section == "security" %}aria-current="page"{% endif %}>Realms &amp; Auth</a>
+  <a href="/system?section=guards" class="nx-pill {% if active_section == "guards" %}active{% endif %}" {% if active_section == "guards" %}aria-current="page"{% endif %}>Content Guards</a>
+  <a href="/system?section=domains" class="nx-pill {% if active_section == "domains" %}active{% endif %}" {% if active_section == "domains" %}aria-current="page"{% endif %}>Domains</a>
+  <a href="/system?section=api" class="nx-pill {% if active_section == "api" %}active{% endif %}" {% if active_section == "api" %}aria-current="page"{% endif %}>API Console</a>
+  <a href="/system?section=audit" class="nx-pill {% if active_section == "audit" %}active{% endif %}" {% if active_section == "audit" %}aria-current="page"{% endif %}>Audit Log</a>
+</nav>
 
 {% if active_section == "all" || active_section == "info" || active_section == "security" %}
 <div class="stat-grid">
@@ -118,21 +119,21 @@
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
       <div class="form-row">
         <div class="form-group">
-          <label>Method</label>
-          <select name="method">
+          <label for="api-method">Method</label>
+          <select id="api-method" name="method">
             <option value="GET">GET</option>
             <option value="POST">POST</option>
             <option value="DELETE">DELETE</option>
           </select>
         </div>
         <div class="form-group" style="grid-column: span 2;">
-          <label>Path (relative to /pulp/api/v3/)</label>
-          <input type="text" name="path" value="{{ api_path }}" class="mono" placeholder="status/">
+          <label for="api-path">Path (relative to /pulp/api/v3/)</label>
+          <input id="api-path" type="text" name="path" value="{{ api_path }}" class="mono" placeholder="status/">
         </div>
       </div>
       <div class="form-group">
-        <label>JSON Body (for POST)</label>
-        <textarea name="body" rows="2" class="mono" placeholder="{}"></textarea>
+        <label for="api-body">JSON Body (for POST)</label>
+        <textarea id="api-body" name="body" rows="2" class="mono" placeholder="{}"></textarea>
       </div>
       <button type="submit" class="btn btn-primary btn-sm">Send Request</button>
     </form>
@@ -158,8 +159,8 @@
     <form method="post" action="/system/domains">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
       <div class="form-row">
-        <div class="form-group"><label>Name</label><input type="text" name="name" required></div>
-        <div class="form-group"><label>Description</label><input type="text" name="description"></div>
+        <div class="form-group"><label for="domain-name">Name</label><input id="domain-name" type="text" name="name" required></div>
+        <div class="form-group"><label for="domain-desc">Description</label><input id="domain-desc" type="text" name="description"></div>
       </div>
       <button type="submit" class="btn btn-secondary btn-sm">Create Domain</button>
     </form>
@@ -183,14 +184,14 @@
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
       <div class="form-row">
         <div class="form-group">
-          <label>Guard Type</label>
-          <select name="guard_type">
+          <label for="guard-type">Guard Type</label>
+          <select id="guard-type" name="guard_type">
             <option value="rbac">RBAC Content Guard</option>
             <option value="header">Header Content Guard</option>
             <option value="content_redirect">Content Redirect Guard</option>
           </select>
         </div>
-        <div class="form-group"><label>Name</label><input type="text" name="name" required></div>
+        <div class="form-group"><label for="guard-name">Name</label><input id="guard-name" type="text" name="name" required></div>
       </div>
       <button type="submit" class="btn btn-secondary btn-sm">Create Content Guard</button>
     </form>

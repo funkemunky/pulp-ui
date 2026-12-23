@@ -16,7 +16,7 @@
       <option value="{{ f.id }}" {% if f.id.as_str() == selected_format.as_str() %}selected{% endif %}>{{ f.short_badge }} · {{ f.display_name }}</option>
       {% endfor %}
     </select>
-    <input type="text" name="q" value="{{ search }}" placeholder="Filter public repositories..." style="min-width:260px;">
+    <input type="text" name="q" value="{{ search }}" class="nx-toolbar-input" aria-label="Filter public repositories" placeholder="Filter public repositories...">
     <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
     {% if selected_format.as_str() != "all" || !search.is_empty() %}
     <a href="/" class="btn btn-secondary btn-sm">Clear</a>

@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Tasks{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/system">Administration</a>
-  <span>/</span>
-  <span>Tasks</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Tasks</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -13,7 +13,7 @@
     <p>Background sync, upload, publish, and cleanup tasks ({{ total_count }} total). Auto-refreshes every 5 seconds via HTMX.</p>
   </div>
   <div class="header-actions">
-    <form method="post" action="/tasks/purge" class="inline-form" onsubmit="return confirm('Purge finished Pulp tasks?');">
+    <form method="post" action="/tasks/purge" class="inline-form" data-confirm="Purge finished Pulp tasks?" data-confirm-action="Purge Tasks">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
       <button type="submit" class="btn btn-secondary btn-sm">Purge Finished</button>
     </form>
@@ -22,7 +22,7 @@
 
 <div class="card">
   <form method="get" action="/tasks" class="nx-toolbar">
-    <select name="state" onchange="this.form.submit()">
+    <select name="state" onchange="this.form.submit()" aria-label="Filter tasks by state">
       <option value="all" {% if selected_state == "all" %}selected{% endif %}>All states</option>
       <option value="running" {% if selected_state == "running" %}selected{% endif %}>Running</option>
       <option value="waiting" {% if selected_state == "waiting" %}selected{% endif %}>Waiting</option>
@@ -34,7 +34,7 @@
     <span class="xs muted">Live polling every 5s</span>
   </form>
 
-  <div hx-get="/tasks/table?state={{ selected_state }}" hx-trigger="every 5s" hx-swap="innerHTML">
+  <div hx-get="/tasks/table?state={{ selected_state }}" hx-trigger="every 5s" hx-swap="innerHTML" aria-live="polite">
     {% if tasks.is_empty() %}
     <div class="empty-state">No tasks matching state "{{ selected_state }}".</div>
     {% else %}

@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Browse {{ repo_name }}{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/">Welcome</a>
-  <span>/</span>
+  <span aria-hidden="true">/</span>
   <a href="/browse">Browse</a>
-  <span>/</span>
-  <span>{{ repo_name }}</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">{{ repo_name }}</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -68,7 +68,7 @@
 
     <span class="nx-toolbar-spacer"></span>
 
-    <input id="tree-filter-input" type="text" value="{{ initial_filter }}" placeholder="Filter tree path or name..." style="min-width:210px;">
+    <input id="tree-filter-input" type="text" value="{{ initial_filter }}" aria-label="Filter tree path or name" placeholder="Filter tree path or name..." class="nx-toolbar-input">
     <button type="button" id="tree-expand-all" class="btn btn-secondary btn-xs">Expand All</button>
     <button type="button" id="tree-collapse-all" class="btn btn-secondary btn-xs">Collapse All</button>
   </div>
@@ -99,11 +99,14 @@
       {% endif %}
     </div>
     {% else %}
-    <div id="nx-browse-tree" class="nx-tree">
+    <div id="nx-browse-tree" class="nx-tree" role="tree" aria-label="Repository content tree">
       {% for row in tree_rows %}
         {% if row.is_folder %}
         <button
           type="button"
+          role="treeitem"
+          aria-level="{{ row.depth + 1 }}"
+          aria-expanded="true"
           class="nx-tree-row nx-tree-folder"
           style="--depth: {{ row.depth }};"
           data-node-id="{{ row.node_id }}"
@@ -113,14 +116,17 @@
           data-collapsed="false"
           data-full-path="{{ row.full_path }}"
         >
-          <svg class="nx-tree-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
-          <svg class="nx-tree-icon folder" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>
+          <svg class="nx-tree-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
+          <svg class="nx-tree-icon folder" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>
           <span class="nx-tree-label">{{ row.label }}</span>
           <span class="nx-tree-meta">{{ row.child_count }}</span>
         </button>
         {% else %}
         <button
           type="button"
+          role="treeitem"
+          aria-level="{{ row.depth + 1 }}"
+          aria-selected="false"
           class="nx-tree-row nx-tree-file"
           style="--depth: {{ row.depth }};"
           data-node-id="{{ row.node_id }}"
@@ -132,13 +138,13 @@
           hx-target="#asset-inspector"
           hx-swap="innerHTML"
         >
-          <span style="width:14px; flex-shrink:0;"></span>
-          <svg class="nx-tree-icon file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span style="width:14px; flex-shrink:0;" aria-hidden="true"></span>
+          <svg class="nx-tree-icon file" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           <span class="nx-tree-label">{{ row.label }}</span>
           {% if !row.size_human.is_empty() %}
           <span class="nx-tree-meta">{{ row.size_human }}</span>
           {% endif %}
-          <span class="badge badge-{{ plugin.color }}" style="font-size:9px; padding:1px 4px;">{{ row.badge }}</span>
+          <span class="badge badge-{{ plugin.color }}" style="font-size:0.6875rem; padding:1px 5px;">{{ row.badge }}</span>
         </button>
         {% endif %}
       {% endfor %}
@@ -166,7 +172,7 @@
       <h2>Asset &amp; Component Inspector</h2>
       <span class="xs muted">Live metadata &amp; checksums</span>
     </div>
-    <div id="asset-inspector">
+    <div id="asset-inspector" aria-live="polite">
       <div class="empty-state">
         <p><strong>Select an item from the tree</strong></p>
         <p class="xs muted" style="margin-top:6px;">

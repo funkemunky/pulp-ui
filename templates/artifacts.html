@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Blob Stores & Artifacts{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/repositories">Administration</a>
-  <span>/</span>
-  <span>Blob Stores / Artifacts</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Blob Stores / Artifacts</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -13,7 +13,7 @@
     <p>Content-addressed raw blobs stored in Pulp ({{ total_count }} total · {{ nav.storage_used_human }} used).</p>
   </div>
   <div class="header-actions">
-    <form method="post" action="/artifacts/orphans/cleanup" class="inline-form" onsubmit="return confirm('Clean up all orphaned artifacts and content units?');">
+    <form method="post" action="/artifacts/orphans/cleanup" class="inline-form" data-confirm="Clean up all orphaned artifacts and content units?" data-confirm-action="Cleanup Orphans">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
       <button type="submit" class="btn btn-secondary btn-sm">Compact / Cleanup Orphans</button>
     </form>
@@ -36,7 +36,7 @@
 
 <div class="card">
   <form method="get" action="/artifacts" class="nx-toolbar">
-    <input type="text" name="sha256" value="{{ sha256_filter }}" placeholder="Filter by SHA-256 checksum..." class="mono" style="min-width:340px;">
+    <input type="text" name="sha256" value="{{ sha256_filter }}" aria-label="Filter by SHA-256 checksum" placeholder="Filter by SHA-256 checksum..." class="mono nx-toolbar-input">
     <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
     {% if !sha256_filter.is_empty() %}
     <a href="/artifacts" class="btn btn-secondary btn-sm">Clear</a>
@@ -68,7 +68,7 @@
           <td class="xs">{{ a.size_human() }}</td>
           <td class="xs muted">{{ a.pulp_created.as_deref().unwrap_or("—") }}</td>
           <td>
-            <a class="btn btn-secondary btn-xs" href="{{ a.pulp_href }}" target="_blank">JSON</a>
+            <a class="btn btn-secondary btn-xs" href="{{ a.pulp_href }}" target="_blank" rel="noopener noreferrer">JSON</a>
           </td>
         </tr>
         {% endfor %}

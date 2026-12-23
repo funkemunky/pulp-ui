@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Task {{ task.id_str() }}{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/tasks">Tasks</a>
-  <span>/</span>
-  <span class="mono">{{ task.id_str() }}</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span class="mono" aria-current="page">{{ task.id_str() }}</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -51,7 +51,7 @@
     {% else %}
     <ul style="list-style:none;">
       {% for r in task.created_resources %}
-      <li class="mono xs" style="padding:4px 0;"><a href="{{ r }}" target="_blank">{{ r }}</a></li>
+      <li class="mono xs" style="padding:4px 0;"><a href="{{ r }}" target="_blank" rel="noopener noreferrer">{{ r }}</a></li>
       {% endfor %}
     </ul>
     {% endif %}

@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Remotes{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/repositories">Administration</a>
-  <span>/</span>
-  <span>Remotes</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Remotes</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -19,7 +19,7 @@
     <form method="get" action="/remotes" class="nx-toolbar">
       <strong class="small">Configured Remotes ({{ remotes.len() }})</strong>
       <span class="nx-toolbar-spacer"></span>
-      <select name="plugin" onchange="this.form.submit()">
+      <select name="plugin" onchange="this.form.submit()" aria-label="Filter remotes by plugin">
         <option value="all" {% if selected_plugin == "all" %}selected{% endif %}>All plugins</option>
         {% for p in plugins %}
         {% if !p.remote_flavors.is_empty() %}
@@ -33,7 +33,7 @@
     {% else %}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Type</th><th>Name</th><th>URL</th><th>Policy</th><th></th></tr></thead>
+        <thead><tr><th>Type</th><th>Name</th><th>URL</th><th>Policy</th><th><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {% for r in remotes %}
           <tr>
@@ -42,7 +42,7 @@
             <td class="mono xs">{{ r.url }}</td>
             <td class="xs">{{ r.policy }}</td>
             <td>
-              <form method="post" action="/resources/delete" class="inline-form" onsubmit="return confirm('Delete remote {{ r.name }}?');">
+              <form method="post" action="/resources/delete" class="inline-form" data-confirm="Delete remote {{ r.name }}?" data-confirm-action="Delete Remote">
                 <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
                 <input type="hidden" name="href" value="{{ r.pulp_href }}">
                 <input type="hidden" name="return_to" value="/remotes">
@@ -63,8 +63,8 @@
       <form method="post" action="/remotes">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
         <div class="form-group">
-          <label>Plugin &amp; Flavor</label>
-          <select name="plugin_flavor" required>
+          <label for="rem-plugin-flavor">Plugin &amp; Flavor</label>
+          <select id="rem-plugin-flavor" name="plugin_flavor" required>
             {% for p in plugins %}
               {% for rf in p.remote_flavors %}
               <option value="{{ p.id }}::{{ rf }}">[{{ p.short_badge }}] {{ p.display_name }} ({{ rf }})</option>
@@ -73,25 +73,25 @@
           </select>
         </div>
         <div class="form-row">
-          <div class="form-group"><label>Name</label><input type="text" name="name" placeholder="upstream-mirror" required></div>
+          <div class="form-group"><label for="rem-name">Name</label><input id="rem-name" type="text" name="name" placeholder="upstream-mirror" required></div>
           <div class="form-group">
-            <label>Policy</label>
-            <select name="policy">
+            <label for="rem-policy">Policy</label>
+            <select id="rem-policy" name="policy">
               <option value="immediate">immediate</option>
               <option value="on_demand">on_demand</option>
               <option value="streamed">streamed</option>
             </select>
           </div>
         </div>
-        <div class="form-group"><label>Upstream URL</label><input type="url" name="url" placeholder="https://registry-1.docker.io" required></div>
+        <div class="form-group"><label for="rem-url">Upstream URL</label><input id="rem-url" type="url" name="url" placeholder="https://registry-1.docker.io" required></div>
         <div class="form-row">
-          <div class="form-group"><label>Username (optional)</label><input type="text" name="username"></div>
-          <div class="form-group"><label>Password / Token (optional)</label><input type="password" name="password"></div>
+          <div class="form-group"><label for="rem-username">Username (optional)</label><input id="rem-username" type="text" name="username"></div>
+          <div class="form-group"><label for="rem-password">Password / Token (optional)</label><input id="rem-password" type="password" name="password"></div>
         </div>
         <div class="form-row">
-          <div class="form-group"><label>APT Distributions (deb)</label><input type="text" name="distributions" placeholder="bookworm"></div>
-          <div class="form-group"><label>APT Components (deb)</label><input type="text" name="components" placeholder="main"></div>
-          <div class="form-group"><label>APT Arch (deb)</label><input type="text" name="architectures" placeholder="amd64"></div>
+          <div class="form-group"><label for="rem-deb-dist">APT Distributions (deb)</label><input id="rem-deb-dist" type="text" name="distributions" placeholder="bookworm"></div>
+          <div class="form-group"><label for="rem-deb-comp">APT Components (deb)</label><input id="rem-deb-comp" type="text" name="components" placeholder="main"></div>
+          <div class="form-group"><label for="rem-deb-arch">APT Arch (deb)</label><input id="rem-deb-arch" type="text" name="architectures" placeholder="amd64"></div>
         </div>
         <div class="form-group">
           <label class="checkbox-row"><input type="checkbox" name="tls_validation" checked><span>Validate TLS certificates</span></label>

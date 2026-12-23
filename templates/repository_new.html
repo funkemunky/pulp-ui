@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Create Repository{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/repositories">Repositories</a>
-  <span>/</span>
-  <span>Create</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Create</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -16,7 +16,7 @@
 </div>
 
 {% if let Some(err) = error %}
-<div class="alert alert-error">{{ err }}</div>
+<div class="alert alert-error" role="alert">{{ err }}</div>
 {% endif %}
 
 <div class="card" style="max-width: 760px;">

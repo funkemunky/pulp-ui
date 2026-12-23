@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Client & Docker Setup{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/system">Administration</a>
-  <span>/</span>
-  <span>Client &amp; Docker Setup</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Client &amp; Docker Setup</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -21,7 +21,7 @@
     <p class="muted small" style="margin-bottom:10px;">
       Authenticate using your Pulp username (<span class="mono">{{ nav.user.pulp_username }}</span>) and any active API key with <span class="mono">docker:pull</span> / <span class="mono">docker:push</span> scope (or <span class="mono">-u _token</span>). Service name: <span class="mono">{{ docker_service }}</span>.
     </p>
-    <div class="code-block">docker login {{ nav.docker_host }} -u {{ nav.user.pulp_username }} -p &lt;YOUR_API_KEY&gt;
+    <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>docker login {{ nav.docker_host }} -u {{ nav.user.pulp_username }} -p &lt;YOUR_API_KEY&gt;
 docker pull {{ nav.docker_host }}/my-namespace/my-image:latest
 docker tag local-image:v1 {{ nav.docker_host }}/my-namespace/my-image:v1
 docker push {{ nav.docker_host }}/my-namespace/my-image:v1</div>
@@ -33,7 +33,7 @@ docker push {{ nav.docker_host }}/my-namespace/my-image:v1</div>
   <div class="card">
     <div class="card-header"><h2>2. Pulp REST API / curl / CI</h2></div>
     <div class="card-body">
-      <div class="code-block">curl -H "Authorization: Bearer &lt;YOUR_API_KEY&gt;" \
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>curl -H "Authorization: Bearer &lt;YOUR_API_KEY&gt;" \
   {{ nav.public_url }}/pulp/api/v3/status/
 
 curl -H "X-API-Key: &lt;YOUR_API_KEY&gt;" \
@@ -44,7 +44,7 @@ curl -H "X-API-Key: &lt;YOUR_API_KEY&gt;" \
   <div class="card">
     <div class="card-header"><h2>3. Rust / Cargo Sparse Registry</h2></div>
     <div class="card-body">
-      <div class="code-block"># .cargo/config.toml
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button># .cargo/config.toml
 [registries.pulp]
 index = "sparse+{{ nav.public_url }}/pulp/cargo/&lt;base_path&gt;/index/"
 
@@ -56,7 +56,7 @@ cargo publish --registry pulp</div>
   <div class="card">
     <div class="card-header"><h2>4. Debian / APT</h2></div>
     <div class="card-body">
-      <div class="code-block"># /etc/apt/sources.list.d/pulp.list
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button># /etc/apt/sources.list.d/pulp.list
 deb {{ nav.public_url }}/pulp/content/&lt;base_path&gt;/ stable main
 
 # /etc/apt/auth.conf.d/pulp.conf
@@ -67,7 +67,7 @@ machine {{ nav.docker_host }} login {{ nav.user.pulp_username }} password &lt;YO
   <div class="card">
     <div class="card-header"><h2>5. Maven (POM / JAR)</h2></div>
     <div class="card-body">
-      <div class="code-block">&lt;repository&gt;
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>&lt;repository&gt;
   &lt;id&gt;pulp&lt;/id&gt;
   &lt;url&gt;{{ nav.public_url }}/pulp/content/&lt;base_path&gt;/&lt;/url&gt;
 &lt;/repository&gt;
@@ -84,7 +84,7 @@ machine {{ nav.docker_host }} login {{ nav.user.pulp_username }} password &lt;YO
   <div class="card">
     <div class="card-header"><h2>6. Python / pip &amp; uv</h2></div>
     <div class="card-body">
-      <div class="code-block">pip install --index-url \
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>pip install --index-url \
   {{ nav.public_url }}/pypi/&lt;base_path&gt;/simple/ &lt;package&gt;</div>
     </div>
   </div>
@@ -92,7 +92,7 @@ machine {{ nav.docker_host }} login {{ nav.user.pulp_username }} password &lt;YO
   <div class="card">
     <div class="card-header"><h2>7. NPM / Yarn</h2></div>
     <div class="card-body">
-      <div class="code-block">npm config set registry {{ nav.public_url }}/pulp/content/&lt;base_path&gt;/</div>
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>npm config set registry {{ nav.public_url }}/pulp/content/&lt;base_path&gt;/</div>
     </div>
   </div>
 </div>

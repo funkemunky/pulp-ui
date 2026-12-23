@@ -8,8 +8,16 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Theme toggle (Light Nexus Classic default <-> Dark Mode)
+  // Theme toggle (OS preference default + Light/Dark manual override)
   const themeBtn = document.getElementById("nx-theme-toggle");
+  const syncThemeBtn = () => {
+    if (!themeBtn) return;
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    themeBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
+    themeBtn.setAttribute("aria-label", isDark ? "Switch to light theme" : "Switch to dark theme");
+    themeBtn.setAttribute("title", isDark ? "Switch to light theme" : "Switch to dark theme");
+  };
+  syncThemeBtn();
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
       const root = document.documentElement;
@@ -22,15 +30,67 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         localStorage.setItem("pulp-ui-theme", next || "light");
       } catch {}
+      syncThemeBtn();
     });
   }
 
-  // Global "/" shortcut to focus top quick-search bar
+  // Mobile navigation drawer
+  const mobileMenuBtn = document.getElementById("nx-mobile-menu-btn");
+  const sidebarEl = document.getElementById("nx-sidebar");
+  const sidebarBackdrop = document.getElementById("nx-sidebar-backdrop");
+  const setDrawerOpen = (open, restoreFocus) => {
+    if (!sidebarEl) return;
+    sidebarEl.classList.toggle("open", open);
+    if (sidebarBackdrop) sidebarBackdrop.classList.toggle("hidden", !open);
+    if (mobileMenuBtn) {
+      mobileMenuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      mobileMenuBtn.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
+    }
+    if (open) {
+      const firstLink = sidebarEl.querySelector("a, button");
+      if (firstLink instanceof HTMLElement) setTimeout(() => firstLink.focus(), 20);
+    } else if (restoreFocus && mobileMenuBtn) {
+      mobileMenuBtn.focus();
+    }
+  };
+  if (mobileMenuBtn && sidebarEl) {
+    mobileMenuBtn.addEventListener("click", () => {
+      setDrawerOpen(!sidebarEl.classList.contains("open"), false);
+    });
+  }
+  if (sidebarBackdrop) {
+    sidebarBackdrop.addEventListener("click", () => setDrawerOpen(false, true));
+  }
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 820 && sidebarEl?.classList.contains("open")) {
+      setDrawerOpen(false, false);
+    }
+  });
+
+  // Global "/" shortcut, Escape closing, & Tab focus trap inside open dialogs
   document.addEventListener("keydown", (evt) => {
     if (evt.key === "Escape") {
-      closeUrlModal();
-      closeAllDropdowns();
+      if (isConfirmModalOpen()) {
+        closeConfirmModal(true);
+        return;
+      }
+      if (isUrlModalOpen()) {
+        closeUrlModal(true);
+        return;
+      }
+      if (sidebarEl?.classList.contains("open")) {
+        setDrawerOpen(false, true);
+        return;
+      }
+      closeAllDropdowns(true);
       return;
+    }
+    if (evt.key === "Tab") {
+      const activeModal = getOpenModalElement();
+      if (activeModal) {
+        trapTabInElement(activeModal, evt);
+        return;
+      }
     }
     if (evt.key !== "/" || evt.ctrlKey || evt.metaKey || evt.altKey) return;
     const tag = (evt.target && evt.target.tagName) ? evt.target.tagName.toLowerCase() : "";
@@ -38,21 +98,93 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     const searchInput = document.getElementById("nx-global-search");
-    if (searchInput) {
+    if (searchInput && searchInput.offsetParent !== null) {
       evt.preventDefault();
       searchInput.focus();
       searchInput.select();
     }
   });
 
-  // Restore collapsed state of sidebar groups
+  // Restore collapsed state of sidebar groups and sync aria-expanded
   document.querySelectorAll(".nx-nav-group[data-group-id]").forEach((grp) => {
     const gid = grp.getAttribute("data-group-id");
+    let collapsed = false;
     try {
-      if (sessionStorage.getItem(`nx-grp-${gid}`) === "collapsed") {
-        grp.classList.add("collapsed");
-      }
+      collapsed = sessionStorage.getItem(`nx-grp-${gid}`) === "collapsed";
     } catch {}
+    if (collapsed) grp.classList.add("collapsed");
+    const btn = grp.querySelector(".nx-nav-group-btn");
+    if (btn) btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  });
+
+  // Intercept forms using accessible confirmation modal instead of blocking native confirm()
+  document.addEventListener("submit", (evt) => {
+    const form = evt.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const msg = form.getAttribute("data-confirm");
+    if (!msg) return;
+    if (form.dataset.confirmed === "1") {
+      delete form.dataset.confirmed;
+      return;
+    }
+    evt.preventDefault();
+    const actionLabel = form.getAttribute("data-confirm-action") || "Confirm";
+    openConfirmModal(msg, actionLabel, () => {
+      form.dataset.confirmed = "1";
+      if (typeof form.requestSubmit === "function") {
+        form.requestSubmit();
+      } else {
+        form.submit();
+      }
+    });
+  });
+
+  // Keyboard support for search table rows & password visibility toggles
+  document.addEventListener("keydown", (evt) => {
+    const target = evt.target;
+    if (!(target instanceof Element)) return;
+
+    if ((evt.key === "Enter" || evt.key === " ") && target.classList.contains("nx-search-row")) {
+      evt.preventDefault();
+      target.click();
+      return;
+    }
+
+    const menu = target.closest(".nx-dropdown-menu");
+    if (menu && (evt.key === "ArrowDown" || evt.key === "ArrowUp")) {
+      evt.preventDefault();
+      const items = Array.from(menu.querySelectorAll(".nx-dropdown-item"));
+      const idx = items.indexOf(target);
+      if (items.length > 0) {
+        const nextIdx =
+          evt.key === "ArrowDown"
+            ? (idx + 1) % items.length
+            : (idx - 1 + items.length) % items.length;
+        items[nextIdx].focus();
+      }
+    }
+  });
+
+  // HTMX loading & error feedback
+  document.body.addEventListener("htmx:beforeRequest", (evt) => {
+    const target = evt.detail?.target;
+    if (target instanceof HTMLElement) {
+      target.classList.add("is-loading");
+      target.setAttribute("aria-busy", "true");
+    }
+  });
+  document.body.addEventListener("htmx:afterRequest", (evt) => {
+    const target = evt.detail?.target;
+    if (target instanceof HTMLElement) {
+      target.classList.remove("is-loading");
+      target.removeAttribute("aria-busy");
+    }
+  });
+  document.body.addEventListener("htmx:responseError", () => {
+    showToast("Request failed. Please check your connection or permissions.");
+  });
+  document.body.addEventListener("htmx:sendError", () => {
+    showToast("Network error while contacting server.");
   });
 
   // Delegated click handler (works for dynamically swapped HTMX partials)
@@ -60,19 +192,32 @@ document.addEventListener("DOMContentLoaded", () => {
     const target = evt.target;
     if (!(target instanceof Element)) return;
 
+    // Password reveal toggle
+    const pwToggle = target.closest("[data-password-toggle]");
+    if (pwToggle) {
+      const inputId = pwToggle.getAttribute("data-password-toggle");
+      const pwInput = inputId ? document.getElementById(inputId) : null;
+      if (pwInput instanceof HTMLInputElement) {
+        const show = pwInput.type === "password";
+        pwInput.type = show ? "text" : "password";
+        pwToggle.textContent = show ? "Hide" : "Show";
+        pwToggle.setAttribute("aria-pressed", show ? "true" : "false");
+        pwToggle.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      }
+      return;
+    }
+
     // Sidebar collapsible group header
     const groupBtn = target.closest(".nx-nav-group-btn");
     if (groupBtn) {
       const grp = groupBtn.closest(".nx-nav-group");
       if (grp) {
-        grp.classList.toggle("collapsed");
+        const nowCollapsed = grp.classList.toggle("collapsed");
+        groupBtn.setAttribute("aria-expanded", nowCollapsed ? "false" : "true");
         const gid = grp.getAttribute("data-group-id");
         if (gid) {
           try {
-            sessionStorage.setItem(
-              `nx-grp-${gid}`,
-              grp.classList.contains("collapsed") ? "collapsed" : "open"
-            );
+            sessionStorage.setItem(`nx-grp-${gid}`, nowCollapsed ? "collapsed" : "open");
           } catch {}
         }
       }
@@ -87,15 +232,18 @@ document.addEventListener("DOMContentLoaded", () => {
       const menu = dd ? dd.querySelector(".nx-dropdown-menu") : null;
       if (menu) {
         const wasHidden = menu.classList.contains("hidden");
-        closeAllDropdowns();
-        if (wasHidden) menu.classList.remove("hidden");
+        closeAllDropdowns(false);
+        if (wasHidden) {
+          menu.classList.remove("hidden");
+          ddBtn.setAttribute("aria-expanded", "true");
+        }
       }
       return;
     }
 
     // Close dropdowns on outside click
     if (!target.closest(".nx-dropdown-menu")) {
-      closeAllDropdowns();
+      closeAllDropdowns(false);
     }
 
     // Nexus URL Copy Modal opener
@@ -106,24 +254,36 @@ document.addEventListener("DOMContentLoaded", () => {
       openUrlModal(
         urlBtn.getAttribute("data-url-modal-title") || "Repository URL",
         urlBtn.getAttribute("data-url-modal-url") || "",
-        urlBtn.getAttribute("data-url-modal-hint") || ""
+        urlBtn.getAttribute("data-url-modal-hint") || "",
+        urlBtn
       );
       return;
     }
 
-    // Close URL modal on backdrop or close button
+    // Close URL modal or Confirm modal on backdrop or close button
     if (target.closest("[data-modal-close]") || target.id === "nx-url-modal") {
-      closeUrlModal();
+      closeUrlModal(true);
+      return;
+    }
+    if (target.closest("[data-confirm-cancel]") || target.id === "nx-confirm-modal") {
+      closeConfirmModal(true);
       return;
     }
 
-    // Copy to clipboard button (supports data-copy and data-copy-target)
-    const copyBtn = target.closest("[data-copy], [data-copy-target]");
+    // Copy to clipboard button (supports data-copy, data-copy-target, and data-copy-code)
+    const copyBtn = target.closest("[data-copy], [data-copy-target], [data-copy-code]");
     if (copyBtn) {
       evt.preventDefault();
       const targetId = copyBtn.getAttribute("data-copy-target");
       let text = "";
-      if (targetId) {
+      if (copyBtn.hasAttribute("data-copy-code")) {
+        const block = copyBtn.closest(".code-block");
+        if (block) {
+          const clone = block.cloneNode(true);
+          clone.querySelectorAll(".copy-btn").forEach((b) => b.remove());
+          text = (clone.textContent || "").trim();
+        }
+      } else if (targetId) {
         const el = document.getElementById(targetId);
         text = el ? ("value" in el && el.value !== undefined ? el.value : el.textContent || "").trim() : "";
       } else {
@@ -143,8 +303,12 @@ document.addEventListener("DOMContentLoaded", () => {
     // Highlight selected row in search results table
     const searchRow = target.closest(".nx-search-row");
     if (searchRow) {
-      document.querySelectorAll(".nx-search-row.selected").forEach((r) => r.classList.remove("selected"));
+      document.querySelectorAll(".nx-search-row").forEach((r) => {
+        r.classList.remove("selected");
+        r.setAttribute("aria-selected", "false");
+      });
       searchRow.classList.add("selected");
+      searchRow.setAttribute("aria-selected", "true");
     }
   });
 
@@ -181,6 +345,12 @@ document.addEventListener("DOMContentLoaded", () => {
   const fileLabel = document.getElementById("file-selected-label");
   if (dropzone && fileInput) {
     dropzone.addEventListener("click", () => fileInput.click());
+    dropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
     dropzone.addEventListener("dragover", (e) => {
       e.preventDefault();
       dropzone.classList.add("dragover");
@@ -213,13 +383,57 @@ document.addEventListener("DOMContentLoaded", () => {
   initSecurityRealmsForm();
 });
 
-function closeAllDropdowns() {
+function closeAllDropdowns(restoreFocus) {
   document.querySelectorAll(".nx-dropdown-menu").forEach((m) => m.classList.add("hidden"));
+  document.querySelectorAll("[data-dropdown-toggle]").forEach((btn) => {
+    const wasOpen = btn.getAttribute("aria-expanded") === "true";
+    btn.setAttribute("aria-expanded", "false");
+    if (restoreFocus && wasOpen && btn instanceof HTMLElement) {
+      btn.focus();
+    }
+  });
 }
 
-function openUrlModal(title, url, hint) {
+let lastUrlTrigger = null;
+let lastConfirmTrigger = null;
+let pendingConfirmAction = null;
+
+function isUrlModalOpen() {
+  const el = document.getElementById("nx-url-modal");
+  return !!(el && !el.classList.contains("hidden"));
+}
+
+function isConfirmModalOpen() {
+  const el = document.getElementById("nx-confirm-modal");
+  return !!(el && !el.classList.contains("hidden"));
+}
+
+function getOpenModalElement() {
+  if (isConfirmModalOpen()) return document.getElementById("nx-confirm-modal");
+  if (isUrlModalOpen()) return document.getElementById("nx-url-modal");
+  return null;
+}
+
+function trapTabInElement(container, evt) {
+  const focusables = Array.from(
+    container.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')
+  ).filter((el) => el instanceof HTMLElement && el.offsetParent !== null);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (evt.shiftKey && document.activeElement === first) {
+    evt.preventDefault();
+    last.focus();
+  } else if (!evt.shiftKey && document.activeElement === last) {
+    evt.preventDefault();
+    first.focus();
+  }
+}
+
+function openUrlModal(title, url, hint, triggerEl) {
   const backdrop = document.getElementById("nx-url-modal");
   if (!backdrop) return;
+  lastUrlTrigger = triggerEl || document.activeElement;
   const titleEl = document.getElementById("nx-url-modal-title");
   const inputEl = document.getElementById("nx-url-modal-input");
   const hintEl = document.getElementById("nx-url-modal-hint");
@@ -238,9 +452,50 @@ function openUrlModal(title, url, hint) {
   }
 }
 
-function closeUrlModal() {
+function closeUrlModal(restoreFocus) {
   const backdrop = document.getElementById("nx-url-modal");
-  if (backdrop) backdrop.classList.add("hidden");
+  if (!backdrop || backdrop.classList.contains("hidden")) return;
+  backdrop.classList.add("hidden");
+  if (restoreFocus && lastUrlTrigger instanceof HTMLElement) {
+    lastUrlTrigger.focus();
+  }
+  lastUrlTrigger = null;
+}
+
+function openConfirmModal(message, actionLabel, onConfirm) {
+  const backdrop = document.getElementById("nx-confirm-modal");
+  const msgEl = document.getElementById("nx-confirm-modal-message");
+  const okBtn = document.getElementById("nx-confirm-modal-ok");
+  const cancelBtn = backdrop?.querySelector("[data-confirm-cancel]");
+  if (!backdrop || !okBtn) {
+    if (window.confirm(message)) onConfirm();
+    return;
+  }
+  lastConfirmTrigger = document.activeElement;
+  pendingConfirmAction = onConfirm;
+  if (msgEl) msgEl.textContent = message;
+  okBtn.textContent = actionLabel || "Confirm";
+  okBtn.onclick = () => {
+    const fn = pendingConfirmAction;
+    closeConfirmModal(false);
+    if (fn) fn();
+  };
+  backdrop.classList.remove("hidden");
+  // Apple HIG: focus the non-destructive Cancel button by default in confirmation dialogs
+  if (cancelBtn instanceof HTMLElement) {
+    setTimeout(() => cancelBtn.focus(), 20);
+  }
+}
+
+function closeConfirmModal(restoreFocus) {
+  const backdrop = document.getElementById("nx-confirm-modal");
+  if (!backdrop || backdrop.classList.contains("hidden")) return;
+  backdrop.classList.add("hidden");
+  pendingConfirmAction = null;
+  if (restoreFocus && lastConfirmTrigger instanceof HTMLElement) {
+    lastConfirmTrigger.focus();
+  }
+  lastConfirmTrigger = null;
 }
 
 let toastTimer = null;
@@ -288,6 +543,9 @@ function initBrowseTree() {
       kids.forEach((kid) => {
         kid.classList.toggle("hidden-node", hiddenByAncestor);
         const isCollapsed = kid.getAttribute("data-collapsed") === "true";
+        if (kid.getAttribute("data-is-folder") === "true") {
+          kid.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+        }
         visit(kid.getAttribute("data-node-id") || "", hiddenByAncestor || isCollapsed);
       });
     };
@@ -299,7 +557,9 @@ function initBrowseTree() {
   rows.forEach((row) => {
     if (row.getAttribute("data-is-folder") === "true") {
       const depth = parseInt(row.getAttribute("data-depth") || "0", 10);
-      row.setAttribute("data-collapsed", !expandAllByDefault && depth >= 2 ? "true" : "false");
+      const collapsed = !expandAllByDefault && depth >= 2;
+      row.setAttribute("data-collapsed", collapsed ? "true" : "false");
+      row.setAttribute("aria-expanded", collapsed ? "false" : "true");
     }
   });
   applyCollapseVisibility();
@@ -315,8 +575,61 @@ function initBrowseTree() {
       row.setAttribute("data-collapsed", cur ? "false" : "true");
       applyCollapseVisibility();
     } else {
-      rows.forEach((r) => r.classList.remove("selected"));
+      rows.forEach((r) => {
+        r.classList.remove("selected");
+        if (r.hasAttribute("aria-selected")) r.setAttribute("aria-selected", "false");
+      });
       row.classList.add("selected");
+      row.setAttribute("aria-selected", "true");
+    }
+  });
+
+  // WAI-ARIA TreeView keyboard navigation (ArrowUp/Down/Left/Right/Home/End)
+  tree.addEventListener("keydown", (evt) => {
+    const current = document.activeElement;
+    if (!(current instanceof HTMLElement) || !current.classList.contains("nx-tree-row")) return;
+    const visible = rows.filter((r) => !r.classList.contains("hidden-node"));
+    const idx = visible.indexOf(current);
+    if (idx < 0) return;
+
+    if (evt.key === "ArrowDown") {
+      evt.preventDefault();
+      if (idx + 1 < visible.length) visible[idx + 1].focus();
+    } else if (evt.key === "ArrowUp") {
+      evt.preventDefault();
+      if (idx - 1 >= 0) visible[idx - 1].focus();
+    } else if (evt.key === "Home") {
+      evt.preventDefault();
+      if (visible.length) visible[0].focus();
+    } else if (evt.key === "End") {
+      evt.preventDefault();
+      if (visible.length) visible[visible.length - 1].focus();
+    } else if (evt.key === "ArrowRight") {
+      if (current.getAttribute("data-is-folder") === "true") {
+        evt.preventDefault();
+        if (current.getAttribute("data-collapsed") === "true") {
+          current.setAttribute("data-collapsed", "false");
+          applyCollapseVisibility();
+        } else {
+          const kids = (childrenMap.get(current.getAttribute("data-node-id") || "") || []).filter(
+            (r) => !r.classList.contains("hidden-node")
+          );
+          if (kids.length) kids[0].focus();
+        }
+      }
+    } else if (evt.key === "ArrowLeft") {
+      evt.preventDefault();
+      if (
+        current.getAttribute("data-is-folder") === "true" &&
+        current.getAttribute("data-collapsed") === "false"
+      ) {
+        current.setAttribute("data-collapsed", "true");
+        applyCollapseVisibility();
+      } else {
+        const pid = current.getAttribute("data-parent-id") || "";
+        const parent = pid ? byId.get(pid) : null;
+        if (parent) parent.focus();
+      }
     }
   });
 
@@ -372,6 +685,7 @@ function initBrowseTree() {
       row.classList.toggle("hidden-node", !show);
       if (show && row.getAttribute("data-is-folder") === "true") {
         row.setAttribute("data-collapsed", "false");
+        row.setAttribute("aria-expanded", "true");
       }
     });
   };

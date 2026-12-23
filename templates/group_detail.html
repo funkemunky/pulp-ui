@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Group {{ group.name }}{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/users">Security</a>
-  <span>/</span>
+  <span aria-hidden="true">/</span>
   <a href="/groups">Groups</a>
-  <span>/</span>
-  <span>{{ group.name }}</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">{{ group.name }}</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -27,14 +27,14 @@
     {% else %}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Username</th><th>Email</th><th></th></tr></thead>
+        <thead><tr><th>Username</th><th>Email</th><th><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {% for m in members %}
           <tr>
             <td><a href="/users/{{ m.id_str() }}"><strong>{{ m.username }}</strong></a></td>
             <td class="small muted">{% if m.email.is_empty() %}—{% else %}{{ m.email }}{% endif %}</td>
             <td>
-              <form method="post" action="/groups/{{ group.id_str() }}/users/{{ m.id_str() }}/remove" class="inline-form" onsubmit="return confirm('Remove {{ m.username }} from {{ group.name }}?');">
+              <form method="post" action="/groups/{{ group.id_str() }}/users/{{ m.id_str() }}/remove" class="inline-form" data-confirm="Remove {{ m.username }} from {{ group.name }}?" data-confirm-action="Remove">
                 <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
                 <button type="submit" class="btn btn-danger btn-xs">Remove</button>
               </form>

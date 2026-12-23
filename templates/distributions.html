@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Distributions{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/repositories">Administration</a>
-  <span>/</span>
-  <span>Distributions</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Distributions</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -22,7 +22,7 @@
     {% else %}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Type</th><th>Name</th><th>Base Path</th><th>Visibility</th><th>URL</th><th></th></tr></thead>
+        <thead><tr><th>Type</th><th>Name</th><th>Base Path</th><th>Visibility</th><th>URL</th><th><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {% for d in distributions %}
           <tr>
@@ -43,7 +43,7 @@
               {% endif %}
             </td>
             <td>
-              <form method="post" action="/resources/delete" class="inline-form" onsubmit="return confirm('Delete distribution {{ d.name }}?');">
+              <form method="post" action="/resources/delete" class="inline-form" data-confirm="Delete distribution {{ d.name }}?" data-confirm-action="Delete Distribution">
                 <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
                 <input type="hidden" name="href" value="{{ d.pulp_href }}">
                 <input type="hidden" name="return_to" value="/distributions">
@@ -64,8 +64,8 @@
       <form method="post" action="/distributions">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
         <div class="form-group">
-          <label>Plugin &amp; Flavor</label>
-          <select name="plugin_flavor" required>
+          <label for="dist-plugin-flavor">Plugin &amp; Flavor</label>
+          <select id="dist-plugin-flavor" name="plugin_flavor" required>
             {% for p in plugins %}
               {% for df in p.distribution_flavors %}
               <option value="{{ p.id }}::{{ df }}">[{{ p.short_badge }}] {{ p.display_name }} ({{ df }})</option>
@@ -74,20 +74,20 @@
           </select>
         </div>
         <div class="form-row">
-          <div class="form-group"><label>Name</label><input type="text" name="name" placeholder="team-app" required></div>
-          <div class="form-group"><label>Base Path</label><input type="text" name="base_path" placeholder="team/app" required></div>
+          <div class="form-group"><label for="dist-name">Name</label><input id="dist-name" type="text" name="name" placeholder="team-app" required></div>
+          <div class="form-group"><label for="dist-base-path">Base Path</label><input id="dist-base-path" type="text" name="base_path" placeholder="team/app" required></div>
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label>Target Kind</label>
-            <select name="target_kind">
+            <label for="dist-target-kind">Target Kind</label>
+            <select id="dist-target-kind" name="target_kind">
               <option value="repository">Repository (Direct / Auto)</option>
               <option value="publication">Publication (Pinned Snapshot)</option>
             </select>
           </div>
           <div class="form-group">
-            <label>Target Href</label>
-            <input type="text" name="target_href" list="dist-targets" placeholder="/pulp/api/v3/..." required>
+            <label for="dist-target-href">Target Href</label>
+            <input id="dist-target-href" type="text" name="target_href" list="dist-targets" placeholder="/pulp/api/v3/..." required>
             <datalist id="dist-targets">
               {% for r in repos %}<option value="{{ r.pulp_href }}">[Repo {{ r.plugin_badge }}] {{ r.name }}</option>{% endfor %}
               {% for pub in publications %}<option value="{{ pub.pulp_href }}">[Pub {{ pub.plugin_badge }}] {{ pub.id }}</option>{% endfor %}

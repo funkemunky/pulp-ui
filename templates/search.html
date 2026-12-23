@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Search Components{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/">Welcome</a>
-  <span>/</span>
-  <span>Search</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Search</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -107,6 +107,8 @@
           {% for row in results %}
           <tr
             class="nx-clickable nx-search-row"
+            tabindex="0"
+            aria-selected="false"
             hx-get="/search/inspect?href={{ self.urlenc(row.content_href) }}&plugin={{ self.urlenc(row.plugin_id) }}&ct={{ self.urlenc(row.content_type) }}&repo_plugin={{ self.urlenc(row.repo_plugin) }}&repo_flavor={{ self.urlenc(row.repo_flavor) }}&repo_id={{ self.urlenc(row.repo_id) }}"
             hx-target="#search-inspector"
             hx-swap="innerHTML"
@@ -135,7 +137,7 @@
       <h2>Component Inspector</h2>
       <span class="xs muted">Checksums &amp; snippets</span>
     </div>
-    <div id="search-inspector">
+    <div id="search-inspector" aria-live="polite">
       <div class="empty-state">Select a search result on the left to inspect its coordinates, checksums, and download snippet.</div>
     </div>
   </aside>

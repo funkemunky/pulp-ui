@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Repositories{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/repositories">Administration</a>
-  <span>/</span>
+  <span aria-hidden="true">/</span>
   <span>Repository</span>
-  <span>/</span>
-  <span>Repositories</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Repositories</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -23,7 +23,7 @@
 
 <div class="card">
   <form method="get" action="/repositories" class="nx-toolbar">
-    <select name="plugin" onchange="this.form.submit()">
+    <select name="plugin" onchange="this.form.submit()" aria-label="Filter by repository format">
       <option value="all" {% if selected_plugin == "all" %}selected{% endif %}>All repository formats</option>
       {% for p in all_plugins %}
       <option value="{{ p.id }}" {% if selected_plugin == p.id %}selected{% endif %}>
@@ -31,7 +31,7 @@
       </option>
       {% endfor %}
     </select>
-    <input type="text" name="q" value="{{ search }}" placeholder="Filter repository name..." style="min-width:240px;">
+    <input type="text" name="q" value="{{ search }}" class="nx-toolbar-input" aria-label="Filter repository name" placeholder="Filter repository name...">
     <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
     {% if selected_plugin != "all" || !search.is_empty() %}
     <a href="/repositories" class="btn btn-secondary btn-sm">Clear</a>

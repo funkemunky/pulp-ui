@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Users, Groups & Roles{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/users">Security</a>
-  <span>/</span>
-  <span>{{ tab }}</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">{{ tab }}</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -14,11 +14,11 @@
   </div>
 </div>
 
-<div class="tabs">
-  <a class="tab {% if tab == "users" %}active{% endif %}" href="/users">Users ({{ users.len() }})</a>
-  <a class="tab {% if tab == "groups" %}active{% endif %}" href="/groups">Groups ({{ groups.len() }})</a>
-  <a class="tab {% if tab == "roles" %}active{% endif %}" href="/roles">Roles ({{ roles.len() }})</a>
-</div>
+<nav class="tabs" aria-label="Security sections">
+  <a class="tab {% if tab == "users" %}active{% endif %}" {% if tab == "users" %}aria-current="page"{% endif %} href="/users">Users ({{ users.len() }})</a>
+  <a class="tab {% if tab == "groups" %}active{% endif %}" {% if tab == "groups" %}aria-current="page"{% endif %} href="/groups">Groups ({{ groups.len() }})</a>
+  <a class="tab {% if tab == "roles" %}active{% endif %}" {% if tab == "roles" %}aria-current="page"{% endif %} href="/roles">Roles ({{ roles.len() }})</a>
+</nav>
 
 {% if tab == "users" %}
 <div class="grid-2">
@@ -26,7 +26,7 @@
     <div class="card-header">
       <h2>Pulp Users</h2>
       <form method="get" action="/users" class="filter-bar" style="margin-bottom:0;">
-        <input type="text" name="q" value="{{ search }}" placeholder="Search username..." style="min-width:160px; height:28px;">
+        <input type="text" name="q" value="{{ search }}" aria-label="Search username" placeholder="Search username..." style="min-width:160px;">
         <button type="submit" class="btn btn-secondary btn-xs">Find</button>
       </form>
     </div>
@@ -61,13 +61,13 @@
       <form method="post" action="/users">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
         <div class="form-row">
-          <div class="form-group"><label>Username</label><input type="text" name="username" required></div>
-          <div class="form-group"><label>Initial Password</label><input type="password" name="password" required></div>
+          <div class="form-group"><label for="new-user-username">Username</label><input id="new-user-username" type="text" name="username" required></div>
+          <div class="form-group"><label for="new-user-password">Initial Password</label><input id="new-user-password" type="password" name="password" required></div>
         </div>
-        <div class="form-group"><label>Email</label><input type="email" name="email" placeholder="user@example.com"></div>
+        <div class="form-group"><label for="new-user-email">Email</label><input id="new-user-email" type="email" name="email" placeholder="user@example.com"></div>
         <div class="form-row">
-          <div class="form-group"><label>First Name</label><input type="text" name="first_name"></div>
-          <div class="form-group"><label>Last Name</label><input type="text" name="last_name"></div>
+          <div class="form-group"><label for="new-user-first">First Name</label><input id="new-user-first" type="text" name="first_name"></div>
+          <div class="form-group"><label for="new-user-last">Last Name</label><input id="new-user-last" type="text" name="last_name"></div>
         </div>
         <div class="form-row">
           <label class="checkbox-row"><input type="checkbox" name="is_active" checked><span>Active account</span></label>
@@ -97,7 +97,7 @@
             <td class="mono xs muted">{{ g.id_str() }}</td>
             <td>
               <a href="/groups/{{ g.id_str() }}" class="btn btn-secondary btn-xs">Members</a>
-              <form method="post" action="/resources/delete" class="inline-form" onsubmit="return confirm('Delete group {{ g.name }}?');">
+              <form method="post" action="/resources/delete" class="inline-form" data-confirm="Delete group {{ g.name }}?" data-confirm-action="Delete Group">
                 <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
                 <input type="hidden" name="href" value="{{ g.pulp_href }}">
                 <input type="hidden" name="return_to" value="/groups">
@@ -116,7 +116,7 @@
     <div class="card-body">
       <form method="post" action="/groups">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-        <div class="form-group"><label>Group Name</label><input type="text" name="name" placeholder="platform-engineers" required></div>
+        <div class="form-group"><label for="new-group-name">Group Name</label><input id="new-group-name" type="text" name="name" placeholder="platform-engineers" required></div>
         <button type="submit" class="btn btn-primary btn-sm">Create Group</button>
       </form>
     </div>
@@ -133,7 +133,7 @@
     {% else %}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Role</th><th>Permissions</th><th></th></tr></thead>
+        <thead><tr><th>Role</th><th>Permissions</th><th><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {% for r in roles %}
           <tr>
@@ -141,7 +141,7 @@
             <td class="xs">{% if r.locked %}<span class="badge badge-slate">built-in</span> {% endif %}{{ r.permissions.len() }} perms</td>
             <td>
               {% if !r.locked %}
-              <form method="post" action="/resources/delete" class="inline-form">
+              <form method="post" action="/resources/delete" class="inline-form" data-confirm="Delete role {{ r.name }}?" data-confirm-action="Delete Role">
                 <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
                 <input type="hidden" name="href" value="{{ r.pulp_href }}">
                 <input type="hidden" name="return_to" value="/roles">
@@ -161,11 +161,11 @@
     <div class="card-body">
       <form method="post" action="/roles">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-        <div class="form-group"><label>Role Name</label><input type="text" name="name" placeholder="custom.repo_viewer" required></div>
-        <div class="form-group"><label>Description</label><input type="text" name="description"></div>
+        <div class="form-group"><label for="new-role-name">Role Name</label><input id="new-role-name" type="text" name="name" placeholder="custom.repo_viewer" required></div>
+        <div class="form-group"><label for="new-role-desc">Description</label><input id="new-role-desc" type="text" name="description"></div>
         <div class="form-group">
-          <label>Permissions (comma or newline separated)</label>
-          <textarea name="permissions" rows="4" class="mono" placeholder="container.view_containerrepository&#10;deb.view_aptrepository" required></textarea>
+          <label for="new-role-perms">Permissions (comma or newline separated)</label>
+          <textarea id="new-role-perms" name="permissions" rows="4" class="mono" placeholder="container.view_containerrepository&#10;deb.view_aptrepository" required></textarea>
         </div>
         <button type="submit" class="btn btn-primary btn-sm">Create Role</button>
       </form>

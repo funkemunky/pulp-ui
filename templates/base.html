@@ -3,18 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <meta name="csrf-token" content="{{ nav.user.csrf_token }}">
   <title>{% block title %}Pulp Repository Manager{% endblock %} · Pulp UI</title>
   <script>
-    (function(){try{if(localStorage.getItem("pulp-ui-theme")==="dark"){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}})();
+    (function(){try{var s=localStorage.getItem("pulp-ui-theme");if(s==="dark"||(!s&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}})();
   </script>
   <link rel="stylesheet" href="/static/css/app.css">
   <script src="/static/js/htmx.min.js" defer></script>
   <script src="/static/js/app.js" defer></script>
 </head>
 <body>
+  <a href="#main-content" class="nx-skip-link">Skip to main content</a>
   <header class="nx-topbar">
     <div class="nx-topbar-left">
+      <button
+        type="button"
+        id="nx-mobile-menu-btn"
+        class="nx-icon-btn nx-mobile-menu-btn"
+        aria-label="Open navigation menu"
+        aria-controls="nx-sidebar"
+        aria-expanded="false"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+        </svg>
+      </button>
       <a href="/" class="nx-brand">
         <svg class="nx-hex" viewBox="0 0 32 32" aria-hidden="true">
           <polygon points="16,2 29,9.5 29,22.5 16,30 3,22.5 3,9.5" fill="#1b7ec2" stroke="#53c2f0" stroke-width="1.8"/>
@@ -28,7 +42,7 @@
       </a>
 
       <nav class="nx-mode-switcher" aria-label="Workspace mode">
-        <a href="/browse" class="nx-mode-btn {% if nav.is_mode("browse") %}active{% endif %}" title="Browse &amp; Search">
+        <a href="/browse" class="nx-mode-btn {% if nav.is_mode("browse") %}active{% endif %}" {% if nav.is_mode("browse") %}aria-current="page"{% endif %} title="Browse &amp; Search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
             <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
@@ -36,7 +50,7 @@
           </svg>
           <span>Browse</span>
         </a>
-        <a href="/repositories" class="nx-mode-btn {% if nav.is_mode("admin") %}active{% endif %}" title="Server Administration &amp; Configuration">
+        <a href="/repositories" class="nx-mode-btn {% if nav.is_mode("admin") %}active{% endif %}" {% if nav.is_mode("admin") %}aria-current="page"{% endif %} title="Server Administration &amp; Configuration">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -75,75 +89,82 @@
         {% endif %}
       </a>
 
-      <button type="button" class="nx-icon-btn" onclick="location.reload()" title="Refresh page" aria-label="Refresh">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <a href="/search" id="nx-mobile-search-btn" class="nx-icon-btn nx-mobile-search-btn" title="Search components" aria-label="Search components">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+        </svg>
+      </a>
+
+      <button type="button" class="nx-icon-btn" onclick="location.reload()" title="Refresh page" aria-label="Refresh page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
         </svg>
       </button>
 
-      <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Toggle light / dark theme" aria-label="Toggle theme">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Toggle light or dark theme" aria-label="Toggle theme" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
         </svg>
       </button>
 
-      <a href="/system/client-setup" class="nx-icon-btn" title="Client &amp; Docker Setup Help" aria-label="Help">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <a href="/system/client-setup" class="nx-icon-btn" title="Client &amp; Docker Setup Help" aria-label="Client and Docker setup help">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>
         </svg>
       </a>
 
       <div class="nx-dropdown">
-        <button type="button" class="nx-user-btn" data-dropdown-toggle>
-          <span class="nx-avatar">{{ nav.user.pulp_username.chars().next().unwrap_or('U').to_ascii_uppercase() }}</span>
+        <button type="button" class="nx-user-btn" data-dropdown-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="nx-user-menu">
+          <span class="nx-avatar" aria-hidden="true">{{ nav.user.pulp_username.chars().next().unwrap_or('U').to_ascii_uppercase() }}</span>
           <span>{{ nav.display_user() }}</span>
         </button>
-        <div class="nx-dropdown-menu hidden">
+        <div id="nx-user-menu" class="nx-dropdown-menu hidden" role="menu">
           <div class="nx-dropdown-header">
             <strong>{{ nav.display_user() }}</strong>
             <span>{{ nav.user.pulp_username }} · {{ nav.user.auth_source }}{% if nav.user.is_admin %} · admin{% endif %}</span>
           </div>
-          <a href="/api-keys" class="nx-dropdown-item">User Tokens / API Keys</a>
-          <a href="/system/client-setup" class="nx-dropdown-item">Client &amp; Docker Setup</a>
-          <a href="/system?section=info" class="nx-dropdown-item">System Information</a>
-          <div class="nx-dropdown-sep"></div>
+          <a href="/api-keys" class="nx-dropdown-item" role="menuitem">User Tokens / API Keys</a>
+          <a href="/system/client-setup" class="nx-dropdown-item" role="menuitem">Client &amp; Docker Setup</a>
+          <a href="/system?section=info" class="nx-dropdown-item" role="menuitem">System Information</a>
+          <div class="nx-dropdown-sep" role="separator"></div>
           <form method="post" action="/logout">
             <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-            <button type="submit" class="nx-dropdown-item">Sign Out</button>
+            <button type="submit" class="nx-dropdown-item" role="menuitem">Sign Out</button>
           </form>
         </div>
       </div>
     </div>
   </header>
 
+  <div id="nx-sidebar-backdrop" class="nx-sidebar-backdrop hidden" aria-hidden="true"></div>
   <div class="nx-shell">
-    <aside class="nx-sidebar">
+    <aside id="nx-sidebar" class="nx-sidebar" aria-label="Primary navigation">
       {% if nav.is_mode("browse") %}
       <div class="nx-sidebar-mode-label">
         <span>Browse Mode</span>
       </div>
-      <nav class="nx-nav-list">
-        <a class="nx-nav-link {% if nav.is_nav("dashboard") %}active{% endif %}" href="/">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+      <nav class="nx-nav-list" aria-label="Browse navigation">
+        <a class="nx-nav-link {% if nav.is_nav("dashboard") %}active{% endif %}" {% if nav.is_nav("dashboard") %}aria-current="page"{% endif %} href="/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
           <span>Welcome</span>
         </a>
-        <a class="nx-nav-link {% if nav.is_nav("search") %}active{% endif %}" href="/search">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <a class="nx-nav-link {% if nav.is_nav("search") %}active{% endif %}" {% if nav.is_nav("search") %}aria-current="page"{% endif %} href="/search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           <span>Search</span>
         </a>
         {% for p in nav.installed_plugins %}
           {% if !p.content_types.is_empty() %}
           <a class="nx-nav-sublink" href="/search?format={{ p.id }}">
-            <span><span class="badge badge-{{ p.color }}" style="font-size:9px; padding:1px 4px; margin-right:5px;">{{ p.short_badge }}</span>{{ p.id }}</span>
+            <span><span class="badge badge-{{ p.color }}" style="font-size:0.6875rem; padding:1px 5px; margin-right:5px;">{{ p.short_badge }}</span>{{ p.id }}</span>
           </a>
           {% endif %}
         {% endfor %}
-        <a class="nx-nav-link {% if nav.is_nav("browse") %}active{% endif %}" href="/browse" style="margin-top:4px;">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <a class="nx-nav-link {% if nav.is_nav("browse") %}active{% endif %}" {% if nav.is_nav("browse") %}aria-current="page"{% endif %} href="/browse" style="margin-top:4px;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           <span>Browse</span>
         </a>
-        <a class="nx-nav-link {% if nav.is_nav("upload") %}active{% endif %}" href="/artifacts/upload">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <a class="nx-nav-link {% if nav.is_nav("upload") %}active{% endif %}" {% if nav.is_nav("upload") %}aria-current="page"{% endif %} href="/artifacts/upload">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
           <span>Upload</span>
         </a>
       </nav>
@@ -151,97 +172,97 @@
       <div class="nx-sidebar-mode-label">
         <span>Administration</span>
       </div>
-      <nav class="nx-nav-list">
+      <nav class="nx-nav-list" aria-label="Administration navigation">
         <div class="nx-nav-group" data-group-id="repo">
-          <button type="button" class="nx-nav-group-btn">
+          <button type="button" class="nx-nav-group-btn" aria-expanded="true">
             <span>Repository</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
           <div class="nx-nav-group-items">
-            <a class="nx-nav-link {% if nav.is_nav("repositories") %}active{% endif %}" href="/repositories">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("repositories") %}active{% endif %}" {% if nav.is_nav("repositories") %}aria-current="page"{% endif %} href="/repositories">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
               <span>Repositories</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("remotes") %}active{% endif %}" href="/remotes">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("remotes") %}active{% endif %}" {% if nav.is_nav("remotes") %}aria-current="page"{% endif %} href="/remotes">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
               <span>Remotes</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("publications") %}active{% endif %}" href="/publications">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("publications") %}active{% endif %}" {% if nav.is_nav("publications") %}aria-current="page"{% endif %} href="/publications">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
               <span>Publications</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("distributions") %}active{% endif %}" href="/distributions">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("distributions") %}active{% endif %}" {% if nav.is_nav("distributions") %}aria-current="page"{% endif %} href="/distributions">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
               <span>Distributions</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("artifacts") %}active{% endif %}" href="/artifacts">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("artifacts") %}active{% endif %}" {% if nav.is_nav("artifacts") %}aria-current="page"{% endif %} href="/artifacts">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
               <span>Blob Stores / Artifacts</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("system_guards") %}active{% endif %}" href="/system?section=guards">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("system_guards") %}active{% endif %}" {% if nav.is_nav("system_guards") %}aria-current="page"{% endif %} href="/system?section=guards">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
               <span>Content Guards</span>
             </a>
           </div>
         </div>
 
         <div class="nx-nav-group" data-group-id="security">
-          <button type="button" class="nx-nav-group-btn">
+          <button type="button" class="nx-nav-group-btn" aria-expanded="true">
             <span>Security</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
           <div class="nx-nav-group-items">
-            <a class="nx-nav-link {% if nav.is_nav("users") %}active{% endif %}" href="/users">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("users") %}active{% endif %}" {% if nav.is_nav("users") %}aria-current="page"{% endif %} href="/users">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
               <span>Users</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("groups") %}active{% endif %}" href="/groups">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("groups") %}active{% endif %}" {% if nav.is_nav("groups") %}aria-current="page"{% endif %} href="/groups">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
               <span>Groups</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("roles") %}active{% endif %}" href="/roles">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("roles") %}active{% endif %}" {% if nav.is_nav("roles") %}aria-current="page"{% endif %} href="/roles">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
               <span>Roles</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("api_keys") %}active{% endif %}" href="/api-keys">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("api_keys") %}active{% endif %}" {% if nav.is_nav("api_keys") %}aria-current="page"{% endif %} href="/api-keys">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
               <span>User Tokens / Keys</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("system_security") %}active{% endif %}" href="/system?section=security">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9l2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9l2.12-2.12"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("system_security") %}active{% endif %}" {% if nav.is_nav("system_security") %}aria-current="page"{% endif %} href="/system?section=security">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9l2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9l2.12-2.12"/></svg>
               <span>Realms &amp; Auth</span>
             </a>
           </div>
         </div>
 
         <div class="nx-nav-group" data-group-id="system">
-          <button type="button" class="nx-nav-group-btn">
+          <button type="button" class="nx-nav-group-btn" aria-expanded="true">
             <span>System &amp; Support</span>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
           <div class="nx-nav-group-items">
-            <a class="nx-nav-link {% if nav.is_nav("tasks") %}active{% endif %}" href="/tasks">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("tasks") %}active{% endif %}" {% if nav.is_nav("tasks") %}aria-current="page"{% endif %} href="/tasks">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
               <span>Tasks</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("system") %}active{% endif %}" href="/system?section=info">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("system") %}active{% endif %}" {% if nav.is_nav("system") %}aria-current="page"{% endif %} href="/system?section=info">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
               <span>System Information</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("system_domains") %}active{% endif %}" href="/system?section=domains">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("system_domains") %}active{% endif %}" {% if nav.is_nav("system_domains") %}aria-current="page"{% endif %} href="/system?section=domains">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
               <span>Domains</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("system_api") %}active{% endif %}" href="/system?section=api">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("system_api") %}active{% endif %}" {% if nav.is_nav("system_api") %}aria-current="page"{% endif %} href="/system?section=api">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
               <span>API Console</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("system_audit") %}active{% endif %}" href="/system?section=audit">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("system_audit") %}active{% endif %}" {% if nav.is_nav("system_audit") %}aria-current="page"{% endif %} href="/system?section=audit">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
               <span>Audit Log</span>
             </a>
-            <a class="nx-nav-link {% if nav.is_nav("client_setup") %}active{% endif %}" href="/system/client-setup">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <a class="nx-nav-link {% if nav.is_nav("client_setup") %}active{% endif %}" {% if nav.is_nav("client_setup") %}aria-current="page"{% endif %} href="/system/client-setup">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
               <span>Client / Docker Setup</span>
             </a>
           </div>
@@ -256,9 +277,9 @@
     </aside>
 
     <div class="nx-main">
-      <main class="nx-content">
+      <main id="main-content" class="nx-content" tabindex="-1">
         {% if let Some(msg) = nav.flash %}
-        <div class="alert alert-{{ nav.flash_kind }}">{{ msg }}</div>
+        <div class="alert alert-{{ nav.flash_kind }}" {% if nav.flash_kind.as_str() == "error" %}role="alert"{% else %}role="status"{% endif %}>{{ msg }}</div>
         {% endif %}
         {% block content %}{% endblock %}
       </main>
@@ -282,6 +303,23 @@
       </div>
       <div class="nx-modal-footer">
         <button type="button" class="btn btn-secondary btn-sm" data-modal-close>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shared Confirmation Dialog (Apple HIG non-destructive Cancel default) -->
+  <div id="nx-confirm-modal" class="nx-modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="nx-confirm-modal-title" aria-describedby="nx-confirm-modal-message">
+    <div class="nx-modal">
+      <div class="nx-modal-header">
+        <h3 id="nx-confirm-modal-title">Confirm Action</h3>
+        <button type="button" class="nx-icon-btn" data-confirm-cancel aria-label="Close">&times;</button>
+      </div>
+      <div class="nx-modal-body">
+        <p id="nx-confirm-modal-message" class="small"></p>
+      </div>
+      <div class="nx-modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" data-confirm-cancel>Cancel</button>
+        <button type="button" id="nx-confirm-modal-ok" class="btn btn-danger btn-sm">Confirm</button>
       </div>
     </div>
   </div>

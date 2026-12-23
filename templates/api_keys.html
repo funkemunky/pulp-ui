@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}User Tokens & API Keys{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/users">Security</a>
-  <span>/</span>
-  <span>User Tokens / API Keys</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">User Tokens / API Keys</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -31,7 +31,7 @@
     <span id="new-api-key-secret" style="flex:1;">{{ secret }}</span>
     <button type="button" class="btn btn-primary btn-sm" data-copy-target="new-api-key-secret">Copy Key</button>
   </div>
-  <div class="code-block">docker login {{ nav.docker_host }} -u {{ newly_created_username.as_deref().unwrap_or(nav.user.pulp_username.as_str()) }} -p {{ secret }}
+  <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>docker login {{ nav.docker_host }} -u {{ newly_created_username.as_deref().unwrap_or(nav.user.pulp_username.as_str()) }} -p {{ secret }}
 
 curl -H "Authorization: Bearer {{ secret }}" {{ nav.public_url }}/pulp/api/v3/status/</div>
 </div>
@@ -54,23 +54,23 @@ curl -H "Authorization: Bearer {{ secret }}" {{ nav.public_url }}/pulp/api/v3/st
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
       <div class="form-row">
         <div class="form-group">
-          <label>Key Name</label>
-          <input type="text" name="name" placeholder="ci-docker-pusher" required>
+          <label for="key-name">Key Name</label>
+          <input id="key-name" type="text" name="name" placeholder="ci-docker-pusher" required>
         </div>
         {% if nav.user.is_admin %}
         <div class="form-group">
-          <label>Bound Pulp Username</label>
-          <input type="text" name="pulp_username" value="{{ nav.user.pulp_username }}" required>
+          <label for="key-username">Bound Pulp Username</label>
+          <input id="key-username" type="text" name="pulp_username" value="{{ nav.user.pulp_username }}" required>
         </div>
         {% endif %}
         <div class="form-group">
-          <label>Expires In (days, optional)</label>
-          <input type="number" name="expires_days" min="1" placeholder="Never expires">
+          <label for="key-expires">Expires In (days, optional)</label>
+          <input id="key-expires" type="number" name="expires_days" min="1" placeholder="Never expires">
         </div>
       </div>
       <div class="form-group">
-        <label>Description (optional)</label>
-        <input type="text" name="description" placeholder="Used by CI to push containers and upload packages">
+        <label for="key-desc">Description (optional)</label>
+        <input id="key-desc" type="text" name="description" placeholder="Used by CI to push containers and upload packages">
       </div>
       <div class="form-group">
         <label>Scopes</label>
@@ -117,12 +117,12 @@ curl -H "Authorization: Bearer {{ secret }}" {{ nav.public_url }}/pulp/api/v3/st
           <td class="xs muted">{% if let Some(lu) = k.last_used_at %}{{ lu.to_rfc3339() }}{% else %}Never{% endif %}</td>
           <td>
             {% if k.is_active() %}
-            <form method="post" action="/api-keys/{{ k.id }}/revoke" class="inline-form">
+            <form method="post" action="/api-keys/{{ k.id }}/revoke" class="inline-form" data-confirm="Revoke API key {{ k.name }}? Clients using it will immediately lose access." data-confirm-action="Revoke">
               <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
               <button type="submit" class="btn btn-secondary btn-xs">Revoke</button>
             </form>
             {% endif %}
-            <form method="post" action="/api-keys/{{ k.id }}/delete" class="inline-form" onsubmit="return confirm('Permanently delete API key {{ k.name }}?');">
+            <form method="post" action="/api-keys/{{ k.id }}/delete" class="inline-form" data-confirm="Permanently delete API key {{ k.name }}?" data-confirm-action="Delete Key">
               <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
               <button type="submit" class="btn btn-danger btn-xs">Delete</button>
             </form>
@@ -142,7 +142,7 @@ curl -H "Authorization: Bearer {{ secret }}" {{ nav.public_url }}/pulp/api/v3/st
     <p class="muted xs" style="margin-bottom:12px;">Used directly with <span class="mono">cargo publish</span> and <span class="mono">cargo yank</span> against Pulp's <span class="mono">pulp_rust</span> plugin.</p>
     <form method="post" action="/api-keys/cargo" class="filter-bar">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-      <input type="text" name="name" placeholder="cargo-ci-token" required>
+      <input type="text" name="name" aria-label="Cargo token name" placeholder="cargo-ci-token" required>
       <button type="submit" class="btn btn-secondary btn-sm">Create Cargo Token</button>
     </form>
     {% if !cargo_tokens.is_empty() %}

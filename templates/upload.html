@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Upload Component{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/">Welcome</a>
-  <span>/</span>
+  <span aria-hidden="true">/</span>
   {% if show_repo_picker %}
-  <span>Upload</span>
+  <span aria-current="page">Upload</span>
   {% else %}
   <a href="/artifacts/upload">Upload</a>
-  <span>/</span>
-  <span>{% if is_maven_mode %}Maven 2{% else %}Package Upload{% endif %}</span>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">{% if is_maven_mode %}Maven 2{% else %}Package Upload{% endif %}</span>
   {% endif %}
-</div>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -46,7 +46,7 @@
 </div>
 
 {% if let Some(err) = error %}
-<div class="alert alert-error">{{ err }}</div>
+<div class="alert alert-error" role="alert">{{ err }}</div>
 {% endif %}
 
 {% if show_repo_picker %}
@@ -56,7 +56,7 @@
     <span class="xs muted">Choose any repository below to open its format-specific upload form</span>
   </div>
   <div class="nx-toolbar">
-    <select id="upload-picker-format">
+    <select id="upload-picker-format" aria-label="Filter repositories by format">
       <option value="all">All formats</option>
       {% for p in plugins %}
         {% if p.installed && !p.is_container() %}
@@ -64,7 +64,7 @@
         {% endif %}
       {% endfor %}
     </select>
-    <input id="upload-picker-search" type="text" placeholder="Filter repositories by name..." style="min-width:250px;">
+    <input id="upload-picker-search" type="text" class="nx-toolbar-input" aria-label="Filter repositories by name" placeholder="Filter repositories by name...">
     <span class="nx-toolbar-spacer"></span>
     <a href="/artifacts/upload?mode=generic" class="btn btn-secondary btn-sm">Upload without repository →</a>
   </div>
@@ -235,48 +235,48 @@
       </div>
 
       <div class="form-group">
-        <div id="file-dropzone" class="dropzone">
+        <div id="file-dropzone" class="dropzone" role="button" tabindex="0" aria-label="Choose or drop a package file to upload">
           <strong>Drag &amp; drop a package file here, or click to select</strong>
           <div class="muted xs" style="margin-top:4px;">Supports .deb, .pom, .jar, .rpm, .whl, .tar.gz, .tgz, .crate, .gem, ISOs, and generic binaries</div>
           <div id="file-selected-label" class="mono xs" style="margin-top:10px; color:var(--primary);"></div>
-          <input id="file-input" type="file" name="file" required style="display:none;">
+          <input id="file-input" type="file" name="file" required class="sr-only">
         </div>
       </div>
 
       <div class="form-row hidden" data-plugin-field="maven">
         <div class="form-group">
-          <label>Maven Group ID</label>
-          <input type="text" name="group_id" placeholder="com.example">
+          <label for="up-mvn-group">Maven Group ID</label>
+          <input id="up-mvn-group" type="text" name="group_id" placeholder="com.example">
         </div>
         <div class="form-group">
-          <label>Maven Artifact ID</label>
-          <input type="text" name="artifact_id" placeholder="my-app">
+          <label for="up-mvn-artifact">Maven Artifact ID</label>
+          <input id="up-mvn-artifact" type="text" name="artifact_id" placeholder="my-app">
         </div>
         <div class="form-group">
-          <label>Maven Version</label>
-          <input type="text" name="version" placeholder="1.0.0">
+          <label for="up-mvn-version">Maven Version</label>
+          <input id="up-mvn-version" type="text" name="version" placeholder="1.0.0">
         </div>
       </div>
 
       <div class="form-row hidden" data-plugin-field="deb">
         <div class="form-group">
-          <label>APT Distribution</label>
-          <input type="text" name="deb_distribution" placeholder="bookworm / noble">
+          <label for="up-deb-dist">APT Distribution</label>
+          <input id="up-deb-dist" type="text" name="deb_distribution" placeholder="bookworm / noble">
         </div>
         <div class="form-group">
-          <label>APT Component</label>
-          <input type="text" name="deb_component" placeholder="main">
+          <label for="up-deb-comp">APT Component</label>
+          <input id="up-deb-comp" type="text" name="deb_component" placeholder="main">
         </div>
       </div>
 
       <div class="form-group hidden" data-plugin-field="file,python,npm,maven,deb">
-        <label>Relative Path (optional)</label>
-        <input type="text" name="relative_path" placeholder="e.g. path/to/package.ext (defaults to filename or Maven GAV)">
+        <label for="up-rel-path">Relative Path (optional)</label>
+        <input id="up-rel-path" type="text" name="relative_path" placeholder="e.g. path/to/package.ext (defaults to filename or Maven GAV)">
       </div>
 
       <div class="form-group">
-        <label>Extra Plugin JSON Fields (optional)</label>
-        <textarea name="extra_json" rows="2" class="mono" placeholder='{"key": "value"}'></textarea>
+        <label for="up-extra-json">Extra Plugin JSON Fields (optional)</label>
+        <textarea id="up-extra-json" name="extra_json" rows="2" class="mono" placeholder='{"key": "value"}'></textarea>
       </div>
 
       <div class="hidden" data-plugin-field="container">

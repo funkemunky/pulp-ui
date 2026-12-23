@@ -796,13 +796,21 @@ pub async fn create_content_guard(
     Ok(Redirect::to("/system?msg=Content+guard+created").into_response())
 }
 
+#[derive(Deserialize)]
+pub struct RefreshPluginsForm {
+    pub _csrf: Option<String>,
+}
+
 pub async fn refresh_plugins(
     State(state): State<AppState>,
     RequireWebUser(user): RequireWebUser,
-) -> Response {
+    headers: HeaderMap,
+    Form(form): Form<RefreshPluginsForm>,
+) -> AppResult<Response> {
+    verify_csrf(&user, form._csrf.as_deref(), &headers)?;
     state.pulp.invalidate_plugin_cache().await;
     let _ = state.pulp.plugins(&user.upstream_auth()).await;
-    Redirect::to("/system?msg=Plugin+discovery+cache+refreshed").into_response()
+    Ok(Redirect::to("/system?msg=Plugin+discovery+cache+refreshed").into_response())
 }
 
 pub async fn raw_api_console(

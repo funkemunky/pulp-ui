@@ -12,7 +12,7 @@
     {% endif %}
   </div>
   {% if security.can_edit && security.has_db_override %}
-  <form method="post" action="/system/security/reset" class="inline-form" onsubmit="return confirm('Remove database security overrides and revert to environment variable defaults?');">
+  <form method="post" action="/system/security/reset" class="inline-form" data-confirm="Remove database security overrides and revert to environment variable defaults?" data-confirm-action="Reset Defaults">
     <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
     <button type="submit" class="btn btn-danger btn-xs">Reset to Env Defaults</button>
   </form>

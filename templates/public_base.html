@@ -3,16 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>{% block title %}Public Repositories{% endblock %} · Pulp Repository Manager</title>
   <script>
-    (function(){try{if(localStorage.getItem("pulp-ui-theme")==="dark"){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}})();
+    (function(){try{var s=localStorage.getItem("pulp-ui-theme");if(s==="dark"||(!s&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}})();
   </script>
   <link rel="stylesheet" href="/static/css/app.css">
   <script src="/static/js/htmx.min.js" defer></script>
   <script src="/static/js/app.js" defer></script>
 </head>
 <body>
-  <header class="nx-topbar">
+  <a href="#main-content" class="nx-skip-link">Skip to main content</a>
+  <header class="nx-topbar nx-topbar-public">
     <div class="nx-topbar-left">
       <a href="/" class="nx-brand">
         <svg class="nx-hex" viewBox="0 0 32 32" aria-hidden="true">
@@ -28,8 +30,8 @@
     </div>
 
     <div class="nx-topbar-right">
-      <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Toggle light / dark theme" aria-label="Toggle theme">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Toggle light or dark theme" aria-label="Toggle theme" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
         </svg>
       </button>
@@ -39,7 +41,7 @@
 
   <div class="nx-shell nx-shell-public">
     <div class="nx-main">
-      <main class="nx-content">
+      <main id="main-content" class="nx-content" tabindex="-1">
         {% block content %}{% endblock %}
       </main>
     </div>

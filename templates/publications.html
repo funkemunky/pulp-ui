@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Publications{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/repositories">Administration</a>
-  <span>/</span>
-  <span>Publications</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">Publications</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -22,7 +22,7 @@
     {% else %}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Type</th><th>Flavor</th><th>Repository Version</th><th>Created</th><th></th></tr></thead>
+        <thead><tr><th>Type</th><th>Flavor</th><th>Repository Version</th><th>Created</th><th><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {% for pub in publications %}
           <tr>
@@ -31,7 +31,7 @@
             <td class="mono xs">{{ pub.repository_version }}</td>
             <td class="xs muted">{{ pub.pulp_created }}</td>
             <td>
-              <form method="post" action="/resources/delete" class="inline-form" onsubmit="return confirm('Delete this publication?');">
+              <form method="post" action="/resources/delete" class="inline-form" data-confirm="Delete this publication?" data-confirm-action="Delete Publication">
                 <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
                 <input type="hidden" name="href" value="{{ pub.pulp_href }}">
                 <input type="hidden" name="return_to" value="/publications">
@@ -52,8 +52,8 @@
       <form method="post" action="/publications">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
         <div class="form-group">
-          <label>Plugin &amp; Publication Flavor</label>
-          <select name="plugin_flavor" required>
+          <label for="pub-plugin-flavor">Plugin &amp; Publication Flavor</label>
+          <select id="pub-plugin-flavor" name="plugin_flavor" required>
             {% for p in plugins %}
               {% for pf in p.publication_flavors %}
               <option value="{{ p.id }}::{{ pf }}">[{{ p.short_badge }}] {{ p.display_name }} ({{ pf }})</option>
@@ -62,8 +62,8 @@
           </select>
         </div>
         <div class="form-group">
-          <label>Source Repository</label>
-          <select name="repository" required>
+          <label for="pub-repository">Source Repository</label>
+          <select id="pub-repository" name="repository" required>
             {% for r in repos %}
             <option value="{{ r.pulp_href }}">[{{ r.plugin_badge }}] {{ r.name }}</option>
             {% endfor %}

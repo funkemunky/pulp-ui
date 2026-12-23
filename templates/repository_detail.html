@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ repo_name }}{% endblock %}
 {% block content %}
-<div class="nx-breadcrumb">
+<nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/repositories">Repositories</a>
-  <span>/</span>
-  <span>{{ repo_name }}</span>
-</div>
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">{{ repo_name }}</span>
+</nav>
 
 <div class="nx-page-header">
   <div>
@@ -32,15 +32,15 @@
   </div>
 </div>
 
-<div class="tabs">
-  <a class="tab {% if active_tab == "content" %}active{% endif %}" href="?tab=content">Content &amp; Artifacts ({{ content_items.len() }})</a>
-  <a class="tab {% if active_tab == "versions" %}active{% endif %}" href="?tab=versions">Versions ({{ versions.len() }})</a>
-  <a class="tab {% if active_tab == "upload" %}active{% endif %}" href="?tab=upload">Upload</a>
-  <a class="tab {% if active_tab == "sync" %}active{% endif %}" href="?tab=sync">Sync &amp; Remotes</a>
-  <a class="tab {% if active_tab == "publish" %}active{% endif %}" href="?tab=publish">Publish &amp; Distributions</a>
-  <a class="tab {% if active_tab == "cli" %}active{% endif %}" href="?tab=cli">Client / Docker Setup</a>
-  <a class="tab {% if active_tab == "settings" %}active{% endif %}" href="?tab=settings">Settings</a>
-</div>
+<nav class="tabs" aria-label="Repository sections">
+  <a class="tab {% if active_tab == "content" %}active{% endif %}" {% if active_tab == "content" %}aria-current="page"{% endif %} href="?tab=content">Content &amp; Artifacts ({{ content_items.len() }})</a>
+  <a class="tab {% if active_tab == "versions" %}active{% endif %}" {% if active_tab == "versions" %}aria-current="page"{% endif %} href="?tab=versions">Versions ({{ versions.len() }})</a>
+  <a class="tab {% if active_tab == "upload" %}active{% endif %}" {% if active_tab == "upload" %}aria-current="page"{% endif %} href="?tab=upload">Upload</a>
+  <a class="tab {% if active_tab == "sync" %}active{% endif %}" {% if active_tab == "sync" %}aria-current="page"{% endif %} href="?tab=sync">Sync &amp; Remotes</a>
+  <a class="tab {% if active_tab == "publish" %}active{% endif %}" {% if active_tab == "publish" %}aria-current="page"{% endif %} href="?tab=publish">Publish &amp; Distributions</a>
+  <a class="tab {% if active_tab == "cli" %}active{% endif %}" {% if active_tab == "cli" %}aria-current="page"{% endif %} href="?tab=cli">Client / Docker Setup</a>
+  <a class="tab {% if active_tab == "settings" %}active{% endif %}" {% if active_tab == "settings" %}aria-current="page"{% endif %} href="?tab=settings">Settings</a>
+</nav>
 
 {% if active_tab == "content" %}
 <div class="card">
@@ -50,14 +50,14 @@
     <form method="get" style="display:flex; gap:8px; align-items:center;">
       <input type="hidden" name="tab" value="content">
       {% if plugin.content_types.len() > 1 %}
-      <select name="content_type" onchange="this.form.submit()">
+      <select name="content_type" onchange="this.form.submit()" aria-label="Filter by content type">
         {% for ct in plugin.content_types %}
         <option value="{{ ct.slug }}" {% if selected_content_type == ct.slug %}selected{% endif %}>{{ ct.label }}</option>
         {% endfor %}
       </select>
       {% endif %}
       {% if !versions.is_empty() %}
-      <select name="version" onchange="this.form.submit()">
+      <select name="version" onchange="this.form.submit()" aria-label="Filter by repository version">
         {% for v in versions %}
         <option value="{{ v.pulp_href }}" {% if selected_version_href == v.pulp_href %}selected{% endif %}>
           Version {{ v.number }} ({{ v.present_count }} items)
@@ -99,9 +99,9 @@
           <td>
             <a href="/browse/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}" class="btn btn-secondary btn-xs">Inspect</a>
             {% if !item.artifact_href.is_empty() %}
-            <a href="{{ item.artifact_href }}" class="btn btn-secondary btn-xs" target="_blank">Artifact</a>
+            <a href="{{ item.artifact_href }}" class="btn btn-secondary btn-xs" target="_blank" rel="noopener noreferrer">Artifact</a>
             {% endif %}
-            <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/content/remove" class="inline-form" onsubmit="return confirm('Remove this content unit from the repository?');">
+            <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/content/remove" class="inline-form" data-confirm="Remove this content unit from the repository?" data-confirm-action="Remove">
               <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
               <input type="hidden" name="content_href" value="{{ item.pulp_href }}">
               <button type="submit" class="btn btn-danger btn-xs">Remove</button>
@@ -124,12 +124,12 @@
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
         <div class="form-row">
           <div class="form-group">
-            <label>Tag Name</label>
-            <input type="text" name="tag" placeholder="v1.0.0" required>
+            <label for="ctr-tag-name">Tag Name</label>
+            <input id="ctr-tag-name" type="text" name="tag" placeholder="v1.0.0" required>
           </div>
           <div class="form-group">
-            <label>Manifest Digest</label>
-            <input type="text" name="digest" placeholder="sha256:..." required>
+            <label for="ctr-tag-digest">Manifest Digest</label>
+            <input id="ctr-tag-digest" type="text" name="digest" placeholder="sha256:..." required>
           </div>
         </div>
         <button type="submit" class="btn btn-primary btn-sm">Add / Move Tag</button>
@@ -137,8 +137,8 @@
       <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/container/untag">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
         <div class="form-group">
-          <label>Tag to Remove</label>
-          <input type="text" name="tag" placeholder="old-tag" required>
+          <label for="ctr-untag-name">Tag to Remove</label>
+          <input id="ctr-untag-name" type="text" name="tag" placeholder="old-tag" required>
         </div>
         <button type="submit" class="btn btn-danger btn-sm">Untag</button>
       </form>
@@ -198,18 +198,18 @@ docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
     <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/upload" enctype="multipart/form-data">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
       <div class="form-group">
-        <div id="file-dropzone" class="dropzone">
+        <div id="file-dropzone" class="dropzone" role="button" tabindex="0" aria-label="Choose or drop a package file to upload">
           <strong>Drop file here or click to browse</strong>
           <div class="muted xs" style="margin-top:4px;">Accepted: {{ plugin.file_accept_hint }} · Large files automatically use Pulp Chunked Uploads</div>
           <div id="file-selected-label" class="mono xs" style="margin-top:10px; color:var(--primary);"></div>
-          <input id="file-input" type="file" name="file" required style="display:none;">
+          <input id="file-input" type="file" name="file" required class="sr-only">
         </div>
       </div>
 
       {% if plugin.content_types.len() > 1 %}
       <div class="form-group">
-        <label>Content Type</label>
-        <select name="content_type">
+        <label for="repo-upload-ct">Content Type</label>
+        <select id="repo-upload-ct" name="content_type">
           {% for ct in plugin.content_types %}
           <option value="{{ ct.slug }}">{{ ct.label }}</option>
           {% endfor %}
@@ -219,21 +219,21 @@ docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
 
       {% if plugin.is_deb() %}
       <div class="form-row">
-        <div class="form-group"><label>APT Distribution</label><input type="text" name="deb_distribution" placeholder="bookworm / jammy"></div>
-        <div class="form-group"><label>APT Component</label><input type="text" name="deb_component" placeholder="main"></div>
+        <div class="form-group"><label for="repo-deb-dist">APT Distribution</label><input id="repo-deb-dist" type="text" name="deb_distribution" placeholder="bookworm / jammy"></div>
+        <div class="form-group"><label for="repo-deb-comp">APT Component</label><input id="repo-deb-comp" type="text" name="deb_component" placeholder="main"></div>
       </div>
       {% endif %}
 
       {% if plugin.needs_relative_path() %}
       <div class="form-group">
-        <label>Relative Path (optional)</label>
-        <input type="text" name="relative_path" placeholder="Defaults to uploaded filename">
+        <label for="repo-rel-path">Relative Path (optional)</label>
+        <input id="repo-rel-path" type="text" name="relative_path" placeholder="Defaults to uploaded filename">
       </div>
       {% endif %}
 
       <div class="form-group">
-        <label>Extra Plugin JSON Fields (optional)</label>
-        <textarea name="extra_json" rows="2" class="mono" placeholder='{}'></textarea>
+        <label for="repo-extra-json">Extra Plugin JSON Fields (optional)</label>
+        <textarea id="repo-extra-json" name="extra_json" rows="2" class="mono" placeholder='{}'></textarea>
       </div>
 
       <button type="submit" class="btn btn-primary">Upload &amp; Add to Repository</button>
@@ -253,8 +253,8 @@ docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
     <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/sync" style="max-width:560px;">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
       <div class="form-group">
-        <label>Remote</label>
-        <select name="remote">
+        <label for="sync-remote">Remote</label>
+        <select id="sync-remote" name="remote">
           <option value="">Use repository default remote ({{ repo_remote }})</option>
           {% for rem in available_remotes %}
           <option value="{{ rem.pulp_href }}" {% if repo_remote == rem.pulp_href %}selected{% endif %}>{{ rem.name }} — {{ rem.url }}</option>
@@ -286,7 +286,7 @@ docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
       <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/publish" style="margin-bottom:16px;">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
         <div class="filter-bar" style="margin-bottom:0;">
-          <select name="flavor">
+          <select name="flavor" aria-label="Publication flavor">
             {% for pf in plugin.publication_flavors %}
             <option value="{{ pf }}">{{ pf }}</option>
             {% endfor %}
@@ -355,32 +355,32 @@ docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
   <div class="card-body">
     {% if plugin.is_container() %}
     <p class="muted" style="margin-bottom:8px;">Authenticate with Docker/Podman using your Pulp username and an API key from <a href="/api-keys">User Tokens</a>:</p>
-    <div class="code-block">docker login {{ nav.docker_host }} -u {{ nav.user.pulp_username }} -p &lt;YOUR_API_KEY&gt;
+    <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>docker login {{ nav.docker_host }} -u {{ nav.user.pulp_username }} -p &lt;YOUR_API_KEY&gt;
 docker pull {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest
 docker tag local/app:v1 {{ nav.docker_host }}/{{ primary_dist_base_path }}:v1
 docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:v1</div>
     {% else if plugin.is_deb() %}
     <p class="muted" style="margin-bottom:8px;">Add to <span class="mono">/etc/apt/sources.list.d/{{ repo_name }}.list</span>:</p>
-    <div class="code-block">deb [trusted=yes] {{ nav.public_url }}/pulp/content/{{ primary_dist_base_path }}/ stable main</div>
+    <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>deb [trusted=yes] {{ nav.public_url }}/pulp/content/{{ primary_dist_base_path }}/ stable main</div>
     {% else if plugin.is_rust() %}
     <p class="muted" style="margin-bottom:8px;">Add to <span class="mono">.cargo/config.toml</span>:</p>
-    <div class="code-block">[registries.pulp]
+    <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>[registries.pulp]
 index = "sparse+{{ nav.public_url }}/pulp/cargo/{{ primary_dist_base_path }}/index/"
 
 cargo login --registry pulp &lt;TOKEN&gt;
 cargo publish --registry pulp</div>
     {% else if plugin.is_maven() %}
     <p class="muted" style="margin-bottom:8px;">Maven <span class="mono">pom.xml</span> repository URL:</p>
-    <div class="code-block">&lt;repository&gt;
+    <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>&lt;repository&gt;
   &lt;id&gt;pulp-{{ repo_name }}&lt;/id&gt;
   &lt;url&gt;{{ nav.public_url }}/pulp/content/{{ primary_dist_base_path }}/&lt;/url&gt;
 &lt;/repository&gt;</div>
     {% else if plugin.id == "python" %}
-    <div class="code-block">pip install --index-url {{ nav.public_url }}/pypi/{{ primary_dist_base_path }}/simple/ &lt;package&gt;</div>
+    <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>pip install --index-url {{ nav.public_url }}/pypi/{{ primary_dist_base_path }}/simple/ &lt;package&gt;</div>
     {% else if plugin.id == "npm" %}
-    <div class="code-block">npm config set registry {{ nav.public_url }}/pulp/content/{{ primary_dist_base_path }}/</div>
+    <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>npm config set registry {{ nav.public_url }}/pulp/content/{{ primary_dist_base_path }}/</div>
     {% else %}
-    <div class="code-block">curl -H "Authorization: Bearer &lt;YOUR_API_KEY&gt;" {{ nav.public_url }}/pulp/content/{{ primary_dist_base_path }}/</div>
+    <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>curl -H "Authorization: Bearer &lt;YOUR_API_KEY&gt;" {{ nav.public_url }}/pulp/content/{{ primary_dist_base_path }}/</div>
     {% endif %}
   </div>
 </div>
@@ -433,7 +433,7 @@ cargo publish --registry pulp</div>
 
     <div style="margin-top:18px; padding-top:16px; border-top:1px solid var(--danger-border);">
       <div class="nx-inspector-title" style="color:var(--danger);">Danger Zone</div>
-      <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/delete" onsubmit="return confirm('Permanently delete repository {{ repo_name }}?');">
+      <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/delete" data-confirm="Permanently delete repository {{ repo_name }}?" data-confirm-action="Delete Repository">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
         <button type="submit" class="btn btn-danger btn-sm">Delete Repository</button>
       </form>

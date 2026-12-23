@@ -2876,3 +2876,132 @@ async fn test_anonymous_public_repositories_view_and_isolation() {
     assert_eq!(r.status(), StatusCode::SEE_OTHER);
     assert_eq!(r.headers().get(LOCATION).unwrap(), "/login");
 }
+
+#[tokio::test]
+async fn test_ui_accessibility_and_hig_compliance() {
+    let (pulp_url, _pulp_state) = start_mock_pulp().await;
+    let mut cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    cfg.auth_allow_anonymous_browse = true;
+    let (app, state) = build_test_app(cfg).await;
+
+    // 1. Login page: color-scheme, OS theme detection, accessible theme toggle, password toggle
+    let r = app
+        .clone()
+        .oneshot(Request::get("/login").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let login_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(login_html.contains(r#"<meta name="color-scheme" content="light dark">"#));
+    assert!(login_html.contains("prefers-color-scheme: dark"));
+    assert!(login_html.contains(r#"id="nx-theme-toggle""#));
+    assert!(login_html.contains(r#"data-password-toggle="password""#));
+
+    // 2. Public index: skip link, main landmark, public topbar, no stray admin controls
+    let r = app
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let pub_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(pub_html.contains(r##"href="#main-content" class="nx-skip-link""##));
+    assert!(pub_html.contains(r#"id="main-content""#));
+    assert!(pub_html.contains("nx-topbar-public"));
+
+    // 3. Authenticated shell: mobile drawer controls, confirm alertdialog, aria-current, CSRF on /system
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+    let r = app
+        .clone()
+        .oneshot(Request::get("/").header(COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let dash_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(dash_html.contains(r#"id="nx-mobile-menu-btn""#));
+    assert!(dash_html.contains(r#"id="nx-sidebar-backdrop""#));
+    assert!(dash_html.contains(r#"id="nx-confirm-modal""#));
+    assert!(dash_html.contains(r#"role="alertdialog""#));
+    assert!(dash_html.contains(r#"aria-current="page""#));
+
+    // 4. Browse repository tree: WAI-ARIA TreeView roles, semantic breadcrumb, live inspector region
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/browse/maven/maven/mvn-1")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let tree_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(tree_html.contains(r#"<nav class="nx-breadcrumb" aria-label="Breadcrumb">"#));
+    assert!(tree_html.contains(r#"role="tree""#));
+    assert!(tree_html.contains(r#"role="treeitem""#));
+    assert!(tree_html.contains(r#"aria-level="#));
+    assert!(tree_html.contains(r#"id="asset-inspector" aria-live="polite""#));
+
+    // 5. Search results: keyboard-focusable rows
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/search?q=demo")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let search_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(search_html.contains(r#"class="nx-clickable nx-search-row""#));
+    assert!(search_html.contains(r#"tabindex="0""#));
+    assert!(search_html.contains(r#"id="search-inspector" aria-live="polite""#));
+
+    // 6. POST /system/plugins/refresh enforces CSRF
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/plugins/refresh")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/plugins/refresh")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={}", urlencoding::encode(&csrf))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+
+    // 7. Embedded stylesheet includes HIG/M3 focus, motion, high contrast, and coarse-pointer targets
+    let r = app
+        .oneshot(Request::get("/static/css/app.css").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let css = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(css.contains(":focus-visible"));
+    assert!(css.contains("prefers-reduced-motion: reduce"));
+    assert!(css.contains("prefers-contrast: more"));
+    assert!(css.contains("pointer: coarse"));
+    assert!(css.contains("color-scheme: light"));
+    assert!(css.contains("color-scheme: dark"));
+}
