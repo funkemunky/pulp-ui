@@ -210,6 +210,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Initialize Nexus Upload Repository Picker & Maven Multi-Asset Upload Form
   initUploadRepoPicker();
   initMavenUploadForm();
+  initSecurityRealmsForm();
 });
 
 function closeAllDropdowns() {
@@ -855,6 +856,67 @@ function parsePomXmlClient(xmlText) {
   } catch {
     return null;
   }
+}
+
+function initSecurityRealmsForm() {
+  const form = document.getElementById("nx-security-form");
+  const table = document.getElementById("nx-realms-table");
+  const orderInput = document.getElementById("nx-realm-order-input");
+  if (!form || !table) return;
+
+  const tbody = table.querySelector("tbody");
+
+  const syncOrderInput = () => {
+    if (!tbody || !orderInput) return;
+    const ids = Array.from(tbody.querySelectorAll("tr[data-realm-row]")).map((tr) =>
+      tr.getAttribute("data-realm-row")
+    );
+    orderInput.value = ids.filter(Boolean).join(",");
+  };
+
+  const setRealmActive = (realmId, checked) => {
+    const toggle = table.querySelector(`[data-realm-toggle="${realmId}"]`);
+    const mirror = form.querySelector(`[data-realm-mirror="${realmId}"]`);
+    const badge = table.querySelector(`[data-realm-badge="${realmId}"]`);
+    if (toggle && toggle.checked !== checked) toggle.checked = checked;
+    if (mirror && mirror.checked !== checked) mirror.checked = checked;
+    if (badge) {
+      badge.textContent = checked ? "Active" : "Inactive";
+      badge.classList.toggle("state-online", checked);
+      badge.classList.toggle("badge-slate", !checked);
+    }
+  };
+
+  table.addEventListener("change", (evt) => {
+    const target = evt.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    const realmId = target.getAttribute("data-realm-toggle");
+    if (realmId) setRealmActive(realmId, target.checked);
+  });
+
+  form.addEventListener("change", (evt) => {
+    const target = evt.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    const realmId = target.getAttribute("data-realm-mirror");
+    if (realmId) setRealmActive(realmId, target.checked);
+  });
+
+  table.addEventListener("click", (evt) => {
+    const target = evt.target;
+    if (!(target instanceof Element) || !tbody) return;
+    const btn = target.closest("[data-realm-move]");
+    if (!btn) return;
+    const dir = btn.getAttribute("data-realm-move");
+    const row = btn.closest("tr[data-realm-row]");
+    if (!row) return;
+    if (dir === "up" && row.previousElementSibling) {
+      tbody.insertBefore(row, row.previousElementSibling);
+      syncOrderInput();
+    } else if (dir === "down" && row.nextElementSibling) {
+      tbody.insertBefore(row.nextElementSibling, row);
+      syncOrderInput();
+    }
+  });
 }
 
 function formatBytes(bytes) {

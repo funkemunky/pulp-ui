@@ -126,3 +126,11 @@ pub struct NewAuditLog {
     pub status: String,
     pub details: Option<String>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppSettingRecord {
+    pub key: String,
+    pub value_json: String,
+    pub updated_by: String,
+    pub updated_at: DateTime<Utc>,
+}

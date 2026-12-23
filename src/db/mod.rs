@@ -662,6 +662,109 @@ impl Store {
             }
         }
     }
+
+    // ---- Runtime App Settings ----
+
+    pub async fn get_app_setting(&self, key: &str) -> Result<Option<AppSettingRecord>> {
+        match &self.db {
+            Db::Sqlite(pool) => {
+                let row = sqlx::query(
+                    "SELECT key, value_json, updated_by, updated_at FROM app_settings WHERE key = ?1",
+                )
+                .bind(key)
+                .fetch_optional(pool)
+                .await?;
+                row.map(|r| -> Result<AppSettingRecord> {
+                    Ok(AppSettingRecord {
+                        key: r.get("key"),
+                        value_json: r.get("value_json"),
+                        updated_by: r.get("updated_by"),
+                        updated_at: parse_ts(&r.get::<String, _>("updated_at"))?,
+                    })
+                })
+                .transpose()
+            }
+            Db::Postgres(pool) => {
+                let row = sqlx::query(
+                    "SELECT key, value_json, updated_by, updated_at FROM app_settings WHERE key = $1",
+                )
+                .bind(key)
+                .fetch_optional(pool)
+                .await?;
+                Ok(row.map(|r| AppSettingRecord {
+                    key: r.get("key"),
+                    value_json: r.get("value_json"),
+                    updated_by: r.get("updated_by"),
+                    updated_at: r.get("updated_at"),
+                }))
+            }
+        }
+    }
+
+    pub async fn upsert_app_setting(
+        &self,
+        key: &str,
+        value_json: &str,
+        updated_by: &str,
+    ) -> Result<AppSettingRecord> {
+        let now = Utc::now();
+        match &self.db {
+            Db::Sqlite(pool) => {
+                sqlx::query(
+                    "INSERT INTO app_settings (key, value_json, updated_by, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(key) DO UPDATE SET
+                         value_json = excluded.value_json,
+                         updated_by = excluded.updated_by,
+                         updated_at = excluded.updated_at",
+                )
+                .bind(key)
+                .bind(value_json)
+                .bind(updated_by)
+                .bind(now.to_rfc3339())
+                .execute(pool)
+                .await?;
+            }
+            Db::Postgres(pool) => {
+                sqlx::query(
+                    "INSERT INTO app_settings (key, value_json, updated_by, updated_at)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT(key) DO UPDATE SET
+                         value_json = EXCLUDED.value_json,
+                         updated_by = EXCLUDED.updated_by,
+                         updated_at = EXCLUDED.updated_at",
+                )
+                .bind(key)
+                .bind(value_json)
+                .bind(updated_by)
+                .bind(now)
+                .execute(pool)
+                .await?;
+            }
+        }
+        Ok(AppSettingRecord {
+            key: key.to_string(),
+            value_json: value_json.to_string(),
+            updated_by: updated_by.to_string(),
+            updated_at: now,
+        })
+    }
+
+    pub async fn delete_app_setting(&self, key: &str) -> Result<bool> {
+        let affected = match &self.db {
+            Db::Sqlite(pool) => sqlx::query("DELETE FROM app_settings WHERE key = ?1")
+                .bind(key)
+                .execute(pool)
+                .await?
+                .rows_affected(),
+            Db::Postgres(pool) => sqlx::query("DELETE FROM app_settings WHERE key = $1")
+                .bind(key)
+                .execute(pool)
+                .await?
+                .rows_affected(),
+        };
+        Ok(affected > 0)
+    }
 }
 
 fn parse_ts(raw: &str) -> Result<DateTime<Utc>> {

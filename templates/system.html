@@ -59,6 +59,33 @@
 </div>
 {% endif %}
 
+{% if active_section == "security" %}
+  {% include "system_security_partial.html" %}
+{% endif %}
+
+{% if active_section == "all" %}
+<div class="card">
+  <div class="card-header">
+    <h2>Active Authentication Realms</h2>
+    <a href="/system?section=security" class="btn btn-primary btn-xs">Configure Realms &amp; Auth →</a>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Realm</th><th>Status</th><th>Detail</th></tr></thead>
+      <tbody>
+        {% for r in security.realms %}
+        <tr>
+          <td><strong>{{ r.name }}</strong></td>
+          <td><span class="badge {% if r.enabled %}state-online{% else %}badge-slate{% endif %}">{% if r.enabled %}Active{% else %}Inactive{% endif %}</span></td>
+          <td class="mono xs muted">{{ r.status_detail }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
 {% if active_section == "all" || active_section == "info" %}
 <div class="card">
   <div class="card-header"><h2>Installed Pulp Components ({{ versions.len() }})</h2></div>

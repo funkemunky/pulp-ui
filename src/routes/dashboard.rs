@@ -101,6 +101,7 @@ pub async fn index(
         .unwrap_or_default();
     let recent_audits = state.store.list_recent_audits(10).await.unwrap_or_default();
 
+    let sec = state.security.current();
     let tmpl = DashboardTemplate {
         nav,
         worker_count,
@@ -115,9 +116,9 @@ pub async fn index(
         plugin_cards,
         recent_tasks,
         recent_audits,
-        oidc_enabled: state.config.oidc_enabled,
-        docker_gateway_enabled: state.config.docker_gateway_enabled,
-        pulp_auth_mode: state.config.pulp_auth_mode.as_str().to_string(),
+        oidc_enabled: sec.oidc_enabled,
+        docker_gateway_enabled: sec.docker_gateway_enabled,
+        pulp_auth_mode: sec.pulp_auth_mode.as_str().to_string(),
     };
     HtmlTemplate(tmpl).into_response()
 }

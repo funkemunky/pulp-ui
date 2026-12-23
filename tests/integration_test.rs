@@ -2098,3 +2098,325 @@ async fn test_nexus_maven_multi_asset_upload_flow() {
     assert!(html.contains("starter-1.0.0.jar"));
     assert!(html.contains("starter-1.0.0.pom"));
 }
+
+#[tokio::test]
+async fn test_security_realms_and_auth_settings_ui() {
+    let (pulp_url, _pulp_state) = start_mock_pulp().await;
+    let (oidc_issuer, _oidc_state) = start_mock_oidc().await;
+    let cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    let (app, state) = build_test_app(cfg).await;
+    let (admin_cookie, admin_csrf) = login_and_get_cookie_csrf(&app, &state).await;
+
+    // 1. GET /system?section=security renders all 5 realms and form controls
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/system?section=security")
+                .header(COOKIE, &admin_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Authentication Realms"));
+    assert!(html.contains("OpenID Connect (OIDC / SSO)"));
+    assert!(html.contains("Trusted Proxy SSO Realm"));
+    assert!(html.contains("Pulp Local Basic Realm"));
+    assert!(html.contains("API Key / User Token Realm"));
+    assert!(html.contains("Docker Registry V2 Bearer Realm"));
+    assert!(html.contains("Save Security &amp; Realm Settings"));
+
+    // 2. Non-admin session receives 403 Forbidden on POST /system/security
+    let user_sess = pulp_ui::auth::create_user_session(
+        &state,
+        "alice".to_string(),
+        None,
+        None,
+        false,
+        "basic",
+        Some("secret"),
+        None,
+    )
+    .await
+    .unwrap();
+    let user_cookie = format!("pulp_ui_session={}", user_sess.id);
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/security")
+                .header(COOKIE, &user_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "_csrf={}&pulp_auth_mode=hybrid&pulp_remote_user_header=X-Remote-User&session_ttl_hours=24&auth_enable_basic_login=on&auth_trust_proxy_user_header=Remote-User&auth_trust_proxy_email_header=X-Remote-Email&auth_trust_proxy_groups_header=X-Remote-Groups&docker_token_mode=proxy_pulp&docker_service_name=reg&docker_token_issuer=pulp-ui&docker_token_ttl_seconds=900",
+                    urlencoding::encode(&user_sess.csrf_token)
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // 3. Lockout protection rejects disabling all 3 interactive login realms
+    let lockout_body = serde_urlencoded::to_string([
+        ("_csrf", admin_csrf.as_str()),
+        ("pulp_auth_mode", "hybrid"),
+        ("pulp_remote_user_header", "X-Remote-User"),
+        ("session_ttl_hours", "24"),
+        ("auth_trust_proxy_user_header", "Remote-User"),
+        ("auth_trust_proxy_email_header", "X-Remote-Email"),
+        ("auth_trust_proxy_groups_header", "X-Remote-Groups"),
+        ("docker_token_mode", "proxy_pulp"),
+        ("docker_service_name", "pulp-ui.test:8080"),
+        ("docker_token_issuer", "pulp-ui"),
+        ("docker_token_ttl_seconds", "900"),
+    ])
+    .unwrap();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/security")
+                .header(COOKIE, &admin_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(lockout_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let loc = r.headers().get(LOCATION).unwrap().to_str().unwrap();
+    assert!(loc.contains("kind=error"), "Expected lockout error redirect, got {loc}");
+
+    // 4. Admin saves OIDC config pointing to mock OIDC with a secret
+    let oidc_save_body = serde_urlencoded::to_string([
+        ("_csrf", admin_csrf.as_str()),
+        ("realm_order", "oidc,api_keys,pulp_basic,trusted_proxy,docker_bearer"),
+        ("api_keys_enabled", "on"),
+        ("pulp_auth_mode", "hybrid"),
+        ("pulp_remote_user_header", "X-Remote-User"),
+        ("session_ttl_hours", "48"),
+        ("auth_enable_basic_login", "on"),
+        ("auth_trust_proxy_user_header", "Remote-User"),
+        ("auth_trust_proxy_email_header", "X-Remote-Email"),
+        ("auth_trust_proxy_groups_header", "X-Remote-Groups"),
+        ("oidc_enabled", "on"),
+        ("oidc_issuer_url", oidc_issuer.as_str()),
+        ("oidc_client_id", "live-client"),
+        ("oidc_client_secret", "super-secret-oidc-value"),
+        ("oidc_redirect_url", "http://pulp-ui.test:8080/auth/oidc/callback"),
+        ("oidc_scopes", "openid profile email groups"),
+        ("oidc_username_claim", "preferred_username"),
+        ("oidc_groups_claim", "groups"),
+        ("oidc_admin_groups", "pulp-admins"),
+        ("oidc_auto_provision_user", "on"),
+        ("oidc_button_label", "Sign in with Live Mock SSO"),
+        ("docker_gateway_enabled", "on"),
+        ("docker_token_mode", "proxy_pulp"),
+        ("docker_service_name", "pulp-ui.test:8080"),
+        ("docker_token_issuer", "pulp-ui"),
+        ("docker_token_ttl_seconds", "900"),
+    ])
+    .unwrap();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/security")
+                .header(COOKIE, &admin_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(oidc_save_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let loc = r.headers().get(LOCATION).unwrap().to_str().unwrap();
+    assert!(loc.contains("section=security") && !loc.contains("kind=error"), "Unexpected redirect: {loc}");
+
+    // Verify raw secret is encrypted in DB (never plaintext)
+    let stored_rec = state
+        .store
+        .get_app_setting("security_settings")
+        .await
+        .unwrap()
+        .expect("security_settings should be persisted");
+    assert!(
+        !stored_rec.value_json.contains("super-secret-oidc-value"),
+        "Secret must be encrypted in app_settings"
+    );
+
+    // Verify live OIDC discovery test succeeds
+    let test_body = serde_urlencoded::to_string([
+        ("_csrf", admin_csrf.as_str()),
+        ("oidc_issuer_url", oidc_issuer.as_str()),
+    ])
+    .unwrap();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/security/oidc/test")
+                .header(COOKIE, &admin_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(test_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    let loc = r.headers().get(LOCATION).unwrap().to_str().unwrap();
+    assert!(loc.contains("discovery%20succeeded"), "Expected OIDC discovery success, got {loc}");
+
+    // Verify /login immediately displays custom OIDC button without restart
+    let r = app
+        .clone()
+        .oneshot(Request::get("/login").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let login_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(login_html.contains("Sign in with Live Mock SSO"));
+
+    // 5. Create API key, verify it works, disable api_keys_enabled -> 401, re-enable -> 200
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/api-keys")
+                .header(COOKIE, &admin_cookie)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "name": "realm-test-key", "pulp_username": "admin", "scopes": ["api:read"] }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let key_json: Value = serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let token = key_json["token"].as_str().unwrap().to_string();
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/pulp/api/v3/status/")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // Disable api_keys_enabled while enabling trusted_proxy with secret
+    let proxy_and_no_apikey_body = serde_urlencoded::to_string([
+        ("_csrf", admin_csrf.as_str()),
+        ("pulp_auth_mode", "hybrid"),
+        ("pulp_remote_user_header", "X-Remote-User"),
+        ("session_ttl_hours", "24"),
+        ("auth_enable_basic_login", "on"),
+        ("auth_trust_proxy_headers", "on"),
+        ("auth_trust_proxy_user_header", "Remote-User"),
+        ("auth_trust_proxy_email_header", "X-Remote-Email"),
+        ("auth_trust_proxy_groups_header", "X-Remote-Groups"),
+        ("auth_trust_proxy_secret_header", "X-Live-Proxy-Secret"),
+        ("auth_trust_proxy_secret", "live-proxy-secret"),
+        ("oidc_admin_groups", "pulp-admins"),
+        ("docker_gateway_enabled", "on"),
+        ("docker_token_mode", "proxy_pulp"),
+        ("docker_service_name", "pulp-ui.test:8080"),
+        ("docker_token_issuer", "pulp-ui"),
+        ("docker_token_ttl_seconds", "900"),
+    ])
+    .unwrap();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/security")
+                .header(COOKIE, &admin_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(proxy_and_no_apikey_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+
+    // API key is now rejected with 401
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/pulp/api/v3/status/")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // 6. Trusted proxy SSO with newly configured secret immediately works without restart
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header("Remote-User", "live-sso-user")
+                .header("X-Remote-Groups", "pulp-admins")
+                .header("X-Live-Proxy-Secret", "live-proxy-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let set_cookie = r.headers().get(SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(set_cookie.starts_with("pulp_ui_session="));
+
+    // 7. Resetting restores environment defaults (removes DB override & hides OIDC button)
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/security/reset")
+                .header(COOKIE, &admin_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={}", urlencoding::encode(&admin_csrf))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert!(state.store.get_app_setting("security_settings").await.unwrap().is_none());
+
+    // API key works again & /login no longer shows OIDC button
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/pulp/api/v3/status/")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = app
+        .clone()
+        .oneshot(Request::get("/login").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let login_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(!login_html.contains("Sign in with Live Mock SSO"));
+}

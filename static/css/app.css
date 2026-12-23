@@ -1638,6 +1638,44 @@ tbody tr.nx-clickable {
 }
 
 /* ==========================================================================
+   Realms & Auth Security Settings
+   ========================================================================== */
+
+.nx-sec-source-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  flex-wrap: wrap;
+}
+
+.nx-realm-order-btns {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.nx-secret-meta {
+  margin-top: 6px;
+}
+
+.nx-sec-savebar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+/* ==========================================================================
    Badges & Status Pills
    ========================================================================== */
 

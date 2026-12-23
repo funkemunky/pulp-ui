@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
+use crate::auth::LiveSecurityConfig;
 use crate::config::Config;
 use crate::db::{OidcAuthStateRecord, Store};
 use crate::error::{AppError, AppResult};
@@ -31,6 +32,7 @@ pub struct OidcUserIdentity {
 }
 
 struct DiscoveredOidc {
+    config_fingerprint: String,
     issuer: String,
     end_session_endpoint: Option<String>,
     userinfo_endpoint: Option<String>,
@@ -83,12 +85,13 @@ type ExtendedProviderMetadata = ProviderMetadata<
 #[derive(Clone)]
 pub struct OidcManager {
     config: Arc<Config>,
+    security: LiveSecurityConfig,
     http_client: openidconnect::reqwest::Client,
     discovered: Arc<RwLock<Option<Arc<DiscoveredOidc>>>>,
 }
 
 impl OidcManager {
-    pub fn new(config: Arc<Config>) -> Result<Self> {
+    pub fn new(config: Arc<Config>, security: LiveSecurityConfig) -> Result<Self> {
         // Security best practice from `openidconnect`: restrict redirects strictly to same-origin
         // (up to 3 hops) to support providers like Nextcloud (301 -> /index.php/.well-known/...)
         // while preventing cross-origin SSRF.
@@ -117,22 +120,63 @@ impl OidcManager {
 
         Ok(Self {
             config,
+            security,
             http_client,
             discovered: Arc::new(RwLock::new(None)),
         })
     }
 
     pub fn is_enabled(&self) -> bool {
-        self.config.oidc_enabled
+        self.security.current().oidc_enabled
+    }
+
+    pub async fn invalidate_cache(&self) {
+        let mut guard = self.discovered.write().await;
+        *guard = None;
+    }
+
+    pub async fn test_discovery(&self, issuer_str: &str) -> AppResult<String> {
+        let trimmed = issuer_str.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            return Err(AppError::BadRequest("OIDC Issuer URL is required.".into()));
+        }
+        let parsed = url::Url::parse(trimmed)
+            .map_err(|e| AppError::BadRequest(format!("Invalid OIDC Issuer URL: {e}")))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(AppError::BadRequest(
+                "OIDC Issuer URL must use http:// or https://".into(),
+            ));
+        }
+
+        let issuer_url = IssuerUrl::new(trimmed.to_string())
+            .map_err(|e| AppError::Oidc(format!("Invalid OIDC Issuer URL: {e}")))?;
+        let provider_metadata =
+            ExtendedProviderMetadata::discover_async(issuer_url, &self.http_client)
+                .await
+                .map_err(|e| {
+                    AppError::Oidc(format!("OIDC discovery failed for '{trimmed}': {e}"))
+                })?;
+
+        let has_userinfo = provider_metadata.userinfo_endpoint().is_some();
+        let has_end_session = provider_metadata
+            .additional_metadata()
+            .end_session_endpoint
+            .is_some();
+        Ok(format!(
+            "OIDC discovery succeeded for {trimmed} (userinfo={}, end_session={}).",
+            if has_userinfo { "yes" } else { "no" },
+            if has_end_session { "yes" } else { "no" },
+        ))
     }
 
     pub async fn warm_up(&self) {
         if !self.is_enabled() {
             return;
         }
+        let sec = self.security.current();
         match self.ensure_discovered().await {
             Ok(_) => tracing::info!(
-                issuer = self.config.oidc_issuer_url.as_deref().unwrap_or(""),
+                issuer = sec.oidc_issuer_url.as_deref().unwrap_or(""),
                 "OIDC provider metadata discovered successfully"
             ),
             Err(e) => tracing::warn!(
@@ -143,24 +187,26 @@ impl OidcManager {
     }
 
     async fn ensure_discovered(&self) -> AppResult<()> {
-        if self.discovered.read().await.is_some() {
-            return Ok(());
+        let sec = self.security.current();
+        let fingerprint = sec.oidc_fingerprint();
+        if let Some(existing) = self.discovered.read().await.as_ref() {
+            if existing.config_fingerprint == fingerprint {
+                return Ok(());
+            }
         }
 
-        let issuer_str = self
-            .config
+        let issuer_str = sec
             .oidc_issuer_url
             .as_deref()
             .ok_or_else(|| AppError::Oidc("OIDC_ISSUER_URL is not configured".into()))?;
-        let client_id_str = self
-            .config
+        let client_id_str = sec
             .oidc_client_id
             .as_deref()
             .ok_or_else(|| AppError::Oidc("OIDC_CLIENT_ID is not configured".into()))?;
 
         let issuer_url = IssuerUrl::new(issuer_str.to_string())
             .map_err(|e| AppError::Oidc(format!("Invalid OIDC_ISSUER_URL: {e}")))?;
-        let redirect_url = RedirectUrl::new(self.config.oidc_redirect_url.clone())
+        let redirect_url = RedirectUrl::new(sec.oidc_redirect_url.clone())
             .map_err(|e| AppError::Oidc(format!("Invalid OIDC_REDIRECT_URL: {e}")))?;
 
         let provider_metadata =
@@ -177,17 +223,14 @@ impl OidcManager {
             .map(|u| u.to_string());
 
         let client_id = ClientId::new(client_id_str.to_string());
-        let client_secret = self
-            .config
-            .oidc_client_secret
-            .clone()
-            .map(ClientSecret::new);
+        let client_secret = sec.oidc_client_secret.clone().map(ClientSecret::new);
 
         let client = CoreClient::from_provider_metadata(provider_metadata, client_id, client_secret)
             .set_redirect_uri(redirect_url);
 
         let mut guard = self.discovered.write().await;
         *guard = Some(Arc::new(DiscoveredOidc {
+            config_fingerprint: fingerprint,
             issuer: issuer_str.to_string(),
             end_session_endpoint,
             userinfo_endpoint,
@@ -197,7 +240,8 @@ impl OidcManager {
     }
 
     pub async fn begin_login(&self, store: &Store, redirect_after: Option<String>) -> AppResult<String> {
-        if !self.is_enabled() {
+        let sec = self.security.current();
+        if !sec.oidc_enabled {
             return Err(AppError::BadRequest("OIDC authentication is not enabled".into()));
         }
         self.ensure_discovered().await?;
@@ -219,7 +263,7 @@ impl OidcManager {
             )
             .set_pkce_challenge(pkce_challenge);
 
-        for scope in &self.config.oidc_scopes {
+        for scope in &sec.oidc_scopes {
             if scope != "openid" {
                 req = req.add_scope(Scope::new(scope.clone()));
             }
@@ -249,7 +293,8 @@ impl OidcManager {
         code: &str,
         state: &str,
     ) -> AppResult<(OidcUserIdentity, String)> {
-        if !self.is_enabled() {
+        let sec = self.security.current();
+        if !sec.oidc_enabled {
             return Err(AppError::BadRequest("OIDC authentication is not enabled".into()));
         }
 
@@ -297,9 +342,9 @@ impl OidcManager {
             .map_err(|e| AppError::Oidc(format!("Failed to decode verified ID token claims: {e}")))?;
 
         // Optionally enrich missing claims from the UserInfo endpoint (ignore failures gracefully).
-        let needs_userinfo = raw_claims.get(&self.config.oidc_username_claim).is_none()
-            || (!self.config.oidc_admin_groups.is_empty()
-                && raw_claims.get(&self.config.oidc_groups_claim).is_none());
+        let needs_userinfo = raw_claims.get(&sec.oidc_username_claim).is_none()
+            || (!sec.oidc_admin_groups.is_empty()
+                && raw_claims.get(&sec.oidc_groups_claim).is_none());
         if needs_userinfo {
             if let Some(ui_url) = userinfo_endpoint {
                 if let Ok(resp) = self
@@ -330,7 +375,7 @@ impl OidcManager {
             .or_else(|| json_string(&raw_claims, "name"))
             .or_else(|| json_string(&raw_claims, "preferred_username"));
 
-        let raw_username = json_string(&raw_claims, &self.config.oidc_username_claim)
+        let raw_username = json_string(&raw_claims, &sec.oidc_username_claim)
             .or_else(|| {
                 verified_claims
                     .preferred_username()
@@ -340,13 +385,12 @@ impl OidcManager {
             .unwrap_or_else(|| sub.clone());
         let pulp_username = normalize_username(&raw_username);
 
-        let groups = extract_string_array(&raw_claims, &self.config.oidc_groups_claim);
-        let is_admin = if self.config.oidc_admin_groups.is_empty() {
+        let groups = extract_string_array(&raw_claims, &sec.oidc_groups_claim);
+        let is_admin = if sec.oidc_admin_groups.is_empty() {
             false
         } else {
             groups.iter().any(|g| {
-                self.config
-                    .oidc_admin_groups
+                sec.oidc_admin_groups
                     .iter()
                     .any(|admin_g| admin_g.eq_ignore_ascii_case(g))
             })
@@ -385,11 +429,13 @@ impl OidcManager {
     }
 
     pub async fn issuer_url(&self) -> Option<String> {
+        let sec = self.security.current();
         let guard = self.discovered.read().await;
         guard
             .as_ref()
+            .filter(|d| d.config_fingerprint == sec.oidc_fingerprint())
             .map(|d| d.issuer.clone())
-            .or_else(|| self.config.oidc_issuer_url.clone())
+            .or(sec.oidc_issuer_url.clone())
     }
 }
 

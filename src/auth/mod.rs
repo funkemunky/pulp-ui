@@ -2,6 +2,7 @@ pub mod api_keys;
 pub mod crypto;
 pub mod oidc;
 pub mod session;
+pub mod settings;
 
 pub use api_keys::{
     authenticate_api_key, check_docker_scopes, extract_prefix, generate_api_key, has_scope,
@@ -12,4 +13,8 @@ pub use session::{
     build_clear_session_cookie, build_session_cookie, create_user_session, extract_bearer_token,
     extract_x_api_key, load_user_from_session, parse_basic_auth, resolve_api_caller, verify_csrf,
     AuthenticatedUser, RequireApiAuth, RequireWebUser, SESSION_COOKIE_NAME,
+};
+pub use settings::{
+    normalize_realm_order, validate_header_name, EffectiveSecuritySettings, LiveSecurityConfig,
+    RealmInfo,
 };

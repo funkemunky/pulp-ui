@@ -5,7 +5,11 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::auth::{verify_csrf, RequireWebUser};
+use crate::auth::{
+    normalize_realm_order, validate_header_name, verify_csrf, EffectiveSecuritySettings, RealmInfo,
+    RequireWebUser,
+};
+use crate::config::{DockerTokenMode, PulpAuthMode};
 use crate::db::AuditLogRecord;
 use crate::error::{AppError, AppResult};
 use crate::pulp::{str_field, PulpVersion};
@@ -16,6 +20,101 @@ pub struct SimpleRow {
     pub name: String,
     pub detail: String,
     pub href: String,
+}
+
+pub struct SecuritySettingsView {
+    pub can_edit: bool,
+    pub has_db_override: bool,
+    pub updated_by: String,
+    pub updated_at_display: String,
+    pub realms: Vec<RealmInfo>,
+    pub realm_order_csv: String,
+    pub api_keys_enabled: bool,
+    pub pulp_auth_mode: String,
+    pub pulp_remote_user_header: String,
+    pub pulp_proxy_shared_secret_header: String,
+    pub has_pulp_proxy_secret: bool,
+    pub session_ttl_hours: i64,
+    pub cookie_secure: bool,
+    pub auth_enable_basic_login: bool,
+    pub auth_trust_proxy_headers: bool,
+    pub auth_trust_proxy_user_header: String,
+    pub auth_trust_proxy_email_header: String,
+    pub auth_trust_proxy_groups_header: String,
+    pub auth_trust_proxy_secret_header: String,
+    pub has_trust_proxy_secret: bool,
+    pub auth_proxy_logout_url: String,
+    pub oidc_enabled: bool,
+    pub oidc_issuer_url: String,
+    pub oidc_client_id: String,
+    pub has_oidc_client_secret: bool,
+    pub oidc_redirect_url: String,
+    pub oidc_scopes: String,
+    pub oidc_username_claim: String,
+    pub oidc_groups_claim: String,
+    pub oidc_admin_groups: String,
+    pub oidc_auto_provision_user: bool,
+    pub oidc_button_label: String,
+    pub docker_gateway_enabled: bool,
+    pub docker_service_name: String,
+    pub docker_token_mode: String,
+    pub docker_token_issuer: String,
+    pub docker_token_ttl_seconds: u64,
+    pub docker_local_sign_key_configured: bool,
+}
+
+impl SecuritySettingsView {
+    fn from_effective(sec: &EffectiveSecuritySettings, can_edit: bool, has_local_key: bool) -> Self {
+        Self {
+            can_edit,
+            has_db_override: sec.has_db_override,
+            updated_by: sec.updated_by.clone().unwrap_or_default(),
+            updated_at_display: sec
+                .updated_at
+                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                .unwrap_or_default(),
+            realms: sec.realms(),
+            realm_order_csv: sec.realm_order_csv(),
+            api_keys_enabled: sec.api_keys_enabled,
+            pulp_auth_mode: sec.pulp_auth_mode.as_str().to_string(),
+            pulp_remote_user_header: sec.pulp_remote_user_header.clone(),
+            pulp_proxy_shared_secret_header: sec
+                .pulp_proxy_shared_secret_header
+                .clone()
+                .unwrap_or_default(),
+            has_pulp_proxy_secret: sec.has_pulp_proxy_secret(),
+            session_ttl_hours: sec.session_ttl_hours,
+            cookie_secure: sec.cookie_secure,
+            auth_enable_basic_login: sec.auth_enable_basic_login,
+            auth_trust_proxy_headers: sec.auth_trust_proxy_headers,
+            auth_trust_proxy_user_header: sec.auth_trust_proxy_user_header.clone(),
+            auth_trust_proxy_email_header: sec.auth_trust_proxy_email_header.clone(),
+            auth_trust_proxy_groups_header: sec.auth_trust_proxy_groups_header.clone(),
+            auth_trust_proxy_secret_header: sec
+                .auth_trust_proxy_secret_header
+                .clone()
+                .unwrap_or_default(),
+            has_trust_proxy_secret: sec.has_trust_proxy_secret(),
+            auth_proxy_logout_url: sec.auth_proxy_logout_url.clone().unwrap_or_default(),
+            oidc_enabled: sec.oidc_enabled,
+            oidc_issuer_url: sec.oidc_issuer_url.clone().unwrap_or_default(),
+            oidc_client_id: sec.oidc_client_id.clone().unwrap_or_default(),
+            has_oidc_client_secret: sec.has_oidc_client_secret(),
+            oidc_redirect_url: sec.oidc_redirect_url.clone(),
+            oidc_scopes: sec.scopes_string(),
+            oidc_username_claim: sec.oidc_username_claim.clone(),
+            oidc_groups_claim: sec.oidc_groups_claim.clone(),
+            oidc_admin_groups: sec.admin_groups_string(),
+            oidc_auto_provision_user: sec.oidc_auto_provision_user,
+            oidc_button_label: sec.oidc_button_label.clone(),
+            docker_gateway_enabled: sec.docker_gateway_enabled,
+            docker_service_name: sec.docker_service_name.clone(),
+            docker_token_mode: sec.docker_token_mode.as_str().to_string(),
+            docker_token_issuer: sec.docker_token_issuer.clone(),
+            docker_token_ttl_seconds: sec.docker_token_ttl_seconds,
+            docker_local_sign_key_configured: has_local_key,
+        }
+    }
 }
 
 #[derive(Template)]
@@ -40,6 +139,7 @@ struct SystemTemplate {
     docker_gateway_enabled: bool,
     docker_token_mode: String,
     db_backend: String,
+    security: SecuritySettingsView,
     api_result: Option<String>,
     api_path: String,
 }
@@ -86,6 +186,57 @@ pub struct RawApiForm {
     pub body: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct UpdateSecurityForm {
+    pub _csrf: Option<String>,
+    pub realm_order: Option<String>,
+    pub api_keys_enabled: Option<String>,
+    pub pulp_auth_mode: String,
+    pub pulp_remote_user_header: String,
+    pub pulp_proxy_shared_secret_header: Option<String>,
+    pub pulp_proxy_shared_secret: Option<String>,
+    pub clear_pulp_proxy_shared_secret: Option<String>,
+    pub session_ttl_hours: String,
+    pub cookie_secure: Option<String>,
+    pub auth_enable_basic_login: Option<String>,
+    pub auth_trust_proxy_headers: Option<String>,
+    pub auth_trust_proxy_user_header: String,
+    pub auth_trust_proxy_email_header: String,
+    pub auth_trust_proxy_groups_header: String,
+    pub auth_trust_proxy_secret_header: Option<String>,
+    pub auth_trust_proxy_secret: Option<String>,
+    pub clear_auth_trust_proxy_secret: Option<String>,
+    pub auth_proxy_logout_url: Option<String>,
+    pub oidc_enabled: Option<String>,
+    pub oidc_issuer_url: Option<String>,
+    pub oidc_client_id: Option<String>,
+    pub oidc_client_secret: Option<String>,
+    pub clear_oidc_client_secret: Option<String>,
+    pub oidc_redirect_url: Option<String>,
+    pub oidc_scopes: Option<String>,
+    pub oidc_username_claim: Option<String>,
+    pub oidc_groups_claim: Option<String>,
+    pub oidc_admin_groups: Option<String>,
+    pub oidc_auto_provision_user: Option<String>,
+    pub oidc_button_label: Option<String>,
+    pub docker_gateway_enabled: Option<String>,
+    pub docker_token_mode: String,
+    pub docker_service_name: String,
+    pub docker_token_issuer: String,
+    pub docker_token_ttl_seconds: String,
+}
+
+#[derive(Deserialize)]
+pub struct TestOidcForm {
+    pub _csrf: Option<String>,
+    pub oidc_issuer_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ResetSecurityForm {
+    pub _csrf: Option<String>,
+}
+
 pub async fn system_page(
     State(state): State<AppState>,
     RequireWebUser(user): RequireWebUser,
@@ -121,6 +272,7 @@ async fn render_system(
     api_result: Option<String>,
     api_path: String,
 ) -> Response {
+    state.security.maybe_refresh(&state.store).await;
     let active_nav = match section {
         "guards" => "system_guards",
         "security" => "system_security",
@@ -194,7 +346,13 @@ async fn render_system(
         .collect();
 
     let audits = state.store.list_recent_audits(50).await.unwrap_or_default();
+    let sec = state.security.current();
     let oidc_issuer = state.oidc.issuer_url().await.unwrap_or_default();
+    let security = SecuritySettingsView::from_effective(
+        &sec,
+        user.is_admin,
+        state.config.docker_token_private_key_path.is_some(),
+    );
 
     HtmlTemplate(SystemTemplate {
         nav,
@@ -209,17 +367,333 @@ async fn render_system(
         content_guards,
         signing_services,
         audits,
-        auth_mode: state.config.pulp_auth_mode.as_str().to_string(),
-        remote_user_header: state.config.pulp_remote_user_header.clone(),
-        oidc_enabled: state.config.oidc_enabled,
+        auth_mode: sec.pulp_auth_mode.as_str().to_string(),
+        remote_user_header: sec.pulp_remote_user_header.clone(),
+        oidc_enabled: sec.oidc_enabled,
         oidc_issuer,
-        docker_gateway_enabled: state.config.docker_gateway_enabled,
-        docker_token_mode: state.config.docker_token_mode.as_str().to_string(),
+        docker_gateway_enabled: sec.docker_gateway_enabled,
+        docker_token_mode: sec.docker_token_mode.as_str().to_string(),
         db_backend: state.store.backend_name().to_string(),
+        security,
         api_result,
         api_path,
     })
     .into_response()
+}
+
+pub async fn update_security_settings(
+    State(state): State<AppState>,
+    RequireWebUser(user): RequireWebUser,
+    headers: HeaderMap,
+    Form(form): Form<UpdateSecurityForm>,
+) -> AppResult<Response> {
+    if !user.is_admin {
+        return Err(AppError::Forbidden(
+            "Administrator privileges are required to modify Realms & Auth settings.".into(),
+        ));
+    }
+    verify_csrf(&user, form._csrf.as_deref(), &headers)?;
+
+    let auth_enable_basic_login = is_checked(form.auth_enable_basic_login.as_deref());
+    let oidc_enabled = is_checked(form.oidc_enabled.as_deref());
+    let auth_trust_proxy_headers = is_checked(form.auth_trust_proxy_headers.as_deref());
+    let api_keys_enabled = is_checked(form.api_keys_enabled.as_deref());
+    let docker_gateway_enabled = is_checked(form.docker_gateway_enabled.as_deref());
+    let cookie_secure = is_checked(form.cookie_secure.as_deref());
+    let oidc_auto_provision_user = is_checked(form.oidc_auto_provision_user.as_deref());
+
+    // Prevent accidental full admin lockout.
+    if !auth_enable_basic_login && !oidc_enabled && !auth_trust_proxy_headers {
+        return Ok(security_error_redirect(
+            "At least one interactive login realm (Local Basic, OIDC, or Trusted Proxy SSO) must remain enabled to prevent admin lockout.",
+        ));
+    }
+
+    let pulp_auth_mode = match PulpAuthMode::parse(&form.pulp_auth_mode) {
+        Ok(m) => m,
+        Err(e) => return Ok(security_error_redirect(&e.to_string())),
+    };
+    let docker_token_mode = match DockerTokenMode::parse(&form.docker_token_mode) {
+        Ok(m) => m,
+        Err(e) => return Ok(security_error_redirect(&e.to_string())),
+    };
+
+    let pulp_remote_user_header =
+        match validate_header_name("Remote User Header", &form.pulp_remote_user_header) {
+            Ok(h) => h,
+            Err(e) => return Ok(security_error_redirect(&e.public_message())),
+        };
+    let pulp_proxy_shared_secret_header = match clean_opt(form.pulp_proxy_shared_secret_header) {
+        Some(raw) => match validate_header_name("Pulp Shared Secret Header", &raw) {
+            Ok(h) => Some(h),
+            Err(e) => return Ok(security_error_redirect(&e.public_message())),
+        },
+        None => None,
+    };
+
+    let auth_trust_proxy_user_header =
+        match validate_header_name("Proxy User Header", &form.auth_trust_proxy_user_header) {
+            Ok(h) => h,
+            Err(e) => return Ok(security_error_redirect(&e.public_message())),
+        };
+    let auth_trust_proxy_email_header =
+        match validate_header_name("Proxy Email Header", &form.auth_trust_proxy_email_header) {
+            Ok(h) => h,
+            Err(e) => return Ok(security_error_redirect(&e.public_message())),
+        };
+    let auth_trust_proxy_groups_header =
+        match validate_header_name("Proxy Groups Header", &form.auth_trust_proxy_groups_header) {
+            Ok(h) => h,
+            Err(e) => return Ok(security_error_redirect(&e.public_message())),
+        };
+    let auth_trust_proxy_secret_header = match clean_opt(form.auth_trust_proxy_secret_header) {
+        Some(raw) => match validate_header_name("Proxy Shared Secret Header", &raw) {
+            Ok(h) => Some(h),
+            Err(e) => return Ok(security_error_redirect(&e.public_message())),
+        },
+        None => None,
+    };
+
+    let session_ttl_hours = match form.session_ttl_hours.trim().parse::<i64>() {
+        Ok(v) if (1..=720).contains(&v) => v,
+        _ => {
+            return Ok(security_error_redirect(
+                "Session TTL hours must be a whole number between 1 and 720.",
+            ))
+        }
+    };
+    let docker_token_ttl_seconds = match form.docker_token_ttl_seconds.trim().parse::<u64>() {
+        Ok(v) if (60..=86_400).contains(&v) => v,
+        _ => {
+            return Ok(security_error_redirect(
+                "Docker token TTL seconds must be between 60 and 86400.",
+            ))
+        }
+    };
+
+    let auth_proxy_logout_url = clean_opt(form.auth_proxy_logout_url);
+    if let Some(ref u) = auth_proxy_logout_url {
+        if !(u.starts_with('/') || u.starts_with("http://") || u.starts_with("https://")) {
+            return Ok(security_error_redirect(
+                "Proxy Logout URL must start with '/', 'http://', or 'https://'.",
+            ));
+        }
+    }
+
+    let current = state.security.current();
+
+    let oidc_issuer_url =
+        clean_opt(form.oidc_issuer_url).map(|s| s.trim_end_matches('/').to_string());
+    let oidc_client_id = clean_opt(form.oidc_client_id);
+    let oidc_redirect_url = clean_opt(form.oidc_redirect_url)
+        .unwrap_or_else(|| format!("{}/auth/oidc/callback", state.config.public_url));
+
+    if oidc_enabled {
+        let Some(ref iss) = oidc_issuer_url else {
+            return Ok(security_error_redirect(
+                "OIDC Issuer URL is required when OpenID Connect is enabled.",
+            ));
+        };
+        match url::Url::parse(iss) {
+            Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {}
+            _ => {
+                return Ok(security_error_redirect(
+                    "OIDC Issuer URL must be a valid http:// or https:// URL.",
+                ))
+            }
+        }
+        if oidc_client_id.is_none() {
+            return Ok(security_error_redirect(
+                "OIDC Client ID is required when OpenID Connect is enabled.",
+            ));
+        }
+        match url::Url::parse(&oidc_redirect_url) {
+            Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {}
+            _ => {
+                return Ok(security_error_redirect(
+                    "OIDC Redirect URL must be a valid http:// or https:// URL.",
+                ))
+            }
+        }
+    }
+
+    let pulp_proxy_shared_secret = resolve_secret(
+        form.pulp_proxy_shared_secret,
+        is_checked(form.clear_pulp_proxy_shared_secret.as_deref()),
+        &current.pulp_proxy_shared_secret,
+    );
+    let auth_trust_proxy_secret = resolve_secret(
+        form.auth_trust_proxy_secret,
+        is_checked(form.clear_auth_trust_proxy_secret.as_deref()),
+        &current.auth_trust_proxy_secret,
+    );
+    let oidc_client_secret = resolve_secret(
+        form.oidc_client_secret,
+        is_checked(form.clear_oidc_client_secret.as_deref()),
+        &current.oidc_client_secret,
+    );
+
+    let mut oidc_scopes: Vec<String> = form
+        .oidc_scopes
+        .unwrap_or_default()
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    if oidc_scopes.is_empty() {
+        oidc_scopes = vec!["openid".into(), "profile".into(), "email".into()];
+    } else if !oidc_scopes.iter().any(|s| s == "openid") {
+        oidc_scopes.insert(0, "openid".to_string());
+    }
+
+    let oidc_admin_groups: Vec<String> = form
+        .oidc_admin_groups
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    let realm_order = match form.realm_order.as_deref() {
+        Some(raw) => normalize_realm_order(raw),
+        None => current.realm_order.clone(),
+    };
+
+    let docker_service_name = clean_opt(Some(form.docker_service_name))
+        .unwrap_or_else(|| state.config.docker_service_name.clone());
+    let docker_token_issuer = clean_opt(Some(form.docker_token_issuer))
+        .unwrap_or_else(|| state.config.docker_token_issuer.clone());
+
+    let next = EffectiveSecuritySettings {
+        realm_order,
+        api_keys_enabled,
+        pulp_auth_mode,
+        pulp_remote_user_header,
+        pulp_proxy_shared_secret_header,
+        pulp_proxy_shared_secret,
+        session_ttl_hours,
+        cookie_secure,
+        auth_enable_basic_login,
+        auth_trust_proxy_headers,
+        auth_trust_proxy_user_header,
+        auth_trust_proxy_email_header,
+        auth_trust_proxy_groups_header,
+        auth_trust_proxy_secret_header,
+        auth_trust_proxy_secret,
+        auth_proxy_logout_url,
+        oidc_enabled,
+        oidc_issuer_url,
+        oidc_client_id,
+        oidc_client_secret,
+        oidc_redirect_url,
+        oidc_scopes,
+        oidc_username_claim: clean_opt(form.oidc_username_claim)
+            .unwrap_or_else(|| "preferred_username".to_string()),
+        oidc_groups_claim: clean_opt(form.oidc_groups_claim)
+            .unwrap_or_else(|| "groups".to_string()),
+        oidc_admin_groups,
+        oidc_auto_provision_user,
+        oidc_button_label: clean_opt(form.oidc_button_label)
+            .unwrap_or_else(|| "Sign in with OIDC / SSO".to_string()),
+        docker_gateway_enabled,
+        docker_service_name,
+        docker_token_mode,
+        docker_token_issuer,
+        docker_token_ttl_seconds,
+        has_db_override: true,
+        updated_by: None,
+        updated_at: None,
+    };
+
+    state
+        .security
+        .save_override(&state.store, next.clone(), &user.pulp_username)
+        .await?;
+    state.oidc.invalidate_cache().await;
+
+    record_audit_bg(
+        &state,
+        &user,
+        "security:update",
+        "/system?section=security",
+        "ok",
+        Some(format!(
+            "auth_mode={} oidc={} proxy={} basic={} api_keys={} docker={}",
+            next.pulp_auth_mode.as_str(),
+            next.oidc_enabled,
+            next.auth_trust_proxy_headers,
+            next.auth_enable_basic_login,
+            next.api_keys_enabled,
+            next.docker_gateway_enabled
+        )),
+    )
+    .await;
+
+    Ok(Redirect::to(
+        "/system?section=security&msg=Realms+and+authentication+settings+saved",
+    )
+    .into_response())
+}
+
+pub async fn test_oidc_discovery(
+    State(state): State<AppState>,
+    RequireWebUser(user): RequireWebUser,
+    headers: HeaderMap,
+    Form(form): Form<TestOidcForm>,
+) -> AppResult<Response> {
+    if !user.is_admin {
+        return Err(AppError::Forbidden(
+            "Administrator privileges are required to test OIDC discovery.".into(),
+        ));
+    }
+    verify_csrf(&user, form._csrf.as_deref(), &headers)?;
+
+    let issuer = clean_opt(form.oidc_issuer_url)
+        .or_else(|| state.security.current().oidc_issuer_url.clone())
+        .unwrap_or_default();
+
+    match state.oidc.test_discovery(&issuer).await {
+        Ok(msg) => Ok(Redirect::to(&format!(
+            "/system?section=security&msg={}",
+            urlencoding::encode(&msg)
+        ))
+        .into_response()),
+        Err(e) => Ok(security_error_redirect(&e.public_message())),
+    }
+}
+
+pub async fn reset_security_settings(
+    State(state): State<AppState>,
+    RequireWebUser(user): RequireWebUser,
+    headers: HeaderMap,
+    Form(form): Form<ResetSecurityForm>,
+) -> AppResult<Response> {
+    if !user.is_admin {
+        return Err(AppError::Forbidden(
+            "Administrator privileges are required to reset Realms & Auth settings.".into(),
+        ));
+    }
+    verify_csrf(&user, form._csrf.as_deref(), &headers)?;
+
+    state.security.reset_to_defaults(&state.store).await?;
+    state.oidc.invalidate_cache().await;
+
+    record_audit_bg(
+        &state,
+        &user,
+        "security:reset",
+        "/system?section=security",
+        "ok",
+        Some("restored env defaults".to_string()),
+    )
+    .await;
+
+    Ok(Redirect::to(
+        "/system?section=security&msg=Restored+environment+default+security+settings",
+    )
+    .into_response())
 }
 
 pub async fn create_domain(
@@ -333,10 +807,44 @@ pub async fn client_setup_page(
     RequireWebUser(user): RequireWebUser,
 ) -> Response {
     let nav = build_nav_context(&state, &user, "client_setup", None).await;
+    let sec = state.security.current();
     HtmlTemplate(ClientSetupTemplate {
         nav,
-        docker_service: state.config.docker_service_name.clone(),
-        oidc_enabled: state.config.oidc_enabled,
+        docker_service: sec.docker_service_name.clone(),
+        oidc_enabled: sec.oidc_enabled,
     })
+    .into_response()
+}
+
+fn is_checked(val: Option<&str>) -> bool {
+    matches!(
+        val.map(str::trim),
+        Some("on") | Some("true") | Some("1") | Some("yes")
+    )
+}
+
+fn clean_opt(val: Option<String>) -> Option<String> {
+    val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn resolve_secret(
+    submitted: Option<String>,
+    clear: bool,
+    existing: &Option<String>,
+) -> Option<String> {
+    if clear {
+        return None;
+    }
+    match clean_opt(submitted) {
+        Some(new_val) => Some(new_val),
+        None => existing.clone(),
+    }
+}
+
+fn security_error_redirect(msg: &str) -> Response {
+    Redirect::to(&format!(
+        "/system?section=security&kind=error&msg={}",
+        urlencoding::encode(msg)
+    ))
     .into_response()
 }

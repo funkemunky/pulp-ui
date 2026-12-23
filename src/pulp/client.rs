@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
+use crate::auth::LiveSecurityConfig;
 use crate::config::Config;
 use crate::error::{AppError, AppResult};
 use crate::pulp::auth_strategy::{apply_upstream_auth, UpstreamAuth};
@@ -23,12 +24,13 @@ struct PluginCache {
 #[derive(Clone)]
 pub struct PulpClient {
     config: Arc<Config>,
+    security: LiveSecurityConfig,
     http: Client,
     plugin_cache: Arc<RwLock<Option<PluginCache>>>,
 }
 
 impl PulpClient {
-    pub fn new(config: Arc<Config>) -> Result<Self> {
+    pub fn new(config: Arc<Config>, security: LiveSecurityConfig) -> Result<Self> {
         let mut builder = Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(120))
@@ -42,6 +44,7 @@ impl PulpClient {
 
         Ok(Self {
             config,
+            security,
             http,
             plugin_cache: Arc::new(RwLock::new(None)),
         })
@@ -101,7 +104,8 @@ impl PulpClient {
         json_body: Option<&Value>,
     ) -> AppResult<Response> {
         let mut req = self.http.request(method.clone(), url);
-        req = apply_upstream_auth(&self.config, req, auth);
+        let sec = self.security.current();
+        req = apply_upstream_auth(&self.config, &sec, req, auth);
         if let Some(body) = json_body {
             req = req.json(body);
         }
@@ -339,7 +343,7 @@ impl PulpClient {
         display_name: Option<&str>,
         is_admin: bool,
     ) -> Result<()> {
-        if !self.config.oidc_auto_provision_user {
+        if !self.security.current().oidc_auto_provision_user {
             return Ok(());
         }
         let Some(_) = self.config.pulp_admin_username.as_deref() else {
@@ -882,7 +886,8 @@ impl PulpClient {
         if let Some(hash) = sha256 {
             form = form.text("sha256", hash.to_string());
         }
-        let req = apply_upstream_auth(&self.config, self.http.post(&url).multipart(form), auth);
+        let sec = self.security.current();
+        let req = apply_upstream_auth(&self.config, &sec, self.http.post(&url).multipart(form), auth);
         let resp = req
             .send()
             .await
@@ -912,8 +917,10 @@ impl PulpClient {
         let url = self.href_to_url(upload_href);
         let content_range = format!("bytes {start}-{end_inclusive}/{total}");
         let form = Form::new().part("file", Part::bytes(chunk).file_name("chunk.bin"));
+        let sec = self.security.current();
         let req = apply_upstream_auth(
             &self.config,
+            &sec,
             self.http
                 .put(&url)
                 .header("Content-Range", content_range)

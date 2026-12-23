@@ -184,6 +184,7 @@ pub async fn healthz(State(state): State<AppState>) -> Response {
 pub async fn readyz(State(state): State<AppState>) -> Response {
     let db_ok = state.store.ping().await.is_ok();
     let pulp_ok = state.pulp.get_status_anonymous().await.is_ok();
+    let sec = state.security.current();
     let status_code = if db_ok {
         StatusCode::OK
     } else {
@@ -195,8 +196,8 @@ pub async fn readyz(State(state): State<AppState>) -> Response {
             "status": if db_ok { "ready" } else { "not_ready" },
             "database": { "ok": db_ok, "backend": state.store.backend_name() },
             "pulp": { "reachable": pulp_ok, "url": state.config.pulp_url },
-            "oidc_enabled": state.config.oidc_enabled,
-            "docker_gateway_enabled": state.config.docker_gateway_enabled
+            "oidc_enabled": sec.oidc_enabled,
+            "docker_gateway_enabled": sec.docker_gateway_enabled
         })),
     )
         .into_response()

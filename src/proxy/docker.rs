@@ -30,7 +30,9 @@ const DOCKER_API_VERSION_VALUE: &str = "registry/2.0";
 
 /// Docker Registry V2 ping/version check endpoint (`GET /v2/`).
 pub async fn docker_v2_base(State(state): State<AppState>, req: Request) -> Response {
-    if !state.config.docker_gateway_enabled {
+    state.security.maybe_refresh(&state.store).await;
+    let sec = state.security.current();
+    if !sec.docker_gateway_enabled {
         return (StatusCode::NOT_FOUND, "Docker gateway is disabled").into_response();
     }
 
@@ -57,12 +59,16 @@ pub async fn docker_v2_base(State(state): State<AppState>, req: Request) -> Resp
     // If caller sent Basic auth with a `pui_` API key directly to `/v2/`, validate and translate.
     if let Some((username, password)) = parse_basic_auth(req.headers()) {
         if looks_like_api_key(&password) {
+            if !sec.api_keys_enabled {
+                return docker_unauthorized_challenge(&state);
+            }
             match authenticate_api_key(&state.store, &password, None, Some(&username)).await {
                 Ok(key) => {
                     // Build upstream request without the raw API key Authorization header.
                     upstream_req = state.pulp.http_client().get(&upstream_url);
                     upstream_req = apply_upstream_auth(
                         &state.config,
+                        &sec,
                         upstream_req,
                         &UpstreamAuth::UserContext {
                             username: key.pulp_username,
@@ -101,7 +107,9 @@ pub async fn docker_v2_proxy(
     Path(path): Path<String>,
     req: Request,
 ) -> Response {
-    if !state.config.docker_gateway_enabled {
+    state.security.maybe_refresh(&state.store).await;
+    let sec = state.security.current();
+    if !sec.docker_gateway_enabled {
         return (StatusCode::NOT_FOUND, "Docker gateway is disabled").into_response();
     }
     if has_path_traversal(&path) {
@@ -130,11 +138,15 @@ pub async fn docker_v2_proxy(
     let mut translated_basic = false;
     if let Some((username, password)) = parse_basic_auth(&parts.headers) {
         if looks_like_api_key(&password) {
+            if !sec.api_keys_enabled {
+                return docker_unauthorized_challenge(&state);
+            }
             match authenticate_api_key(&state.store, &password, None, Some(&username)).await {
                 Ok(key) => {
                     copy_proxy_request_headers(&parts.headers, &mut upstream_req, false);
                     upstream_req = apply_upstream_auth(
                         &state.config,
+                        &sec,
                         upstream_req,
                         &UpstreamAuth::UserContext {
                             username: key.pulp_username,
@@ -176,7 +188,7 @@ pub async fn docker_v2_proxy(
         let challenge = format!(
             "Bearer realm=\"{}/token/\",service=\"{}\"",
             state.config.public_url.trim_end_matches('/'),
-            state.config.docker_service_name
+            sec.docker_service_name
         );
         if let Ok(hv) = HeaderValue::from_str(&challenge) {
             resp.headers_mut().insert(WWW_AUTHENTICATE, hv);
@@ -202,14 +214,16 @@ pub async fn docker_v2_proxy(
 /// - `docker login -u <pulp_username> -p <pulp_password>` (forwarded to Pulp)
 /// - Anonymous token requests for public repositories
 pub async fn docker_token_endpoint(State(state): State<AppState>, req: Request) -> Response {
-    if !state.config.docker_gateway_enabled {
+    state.security.maybe_refresh(&state.store).await;
+    let sec = state.security.current();
+    if !sec.docker_gateway_enabled {
         return (StatusCode::NOT_FOUND, "Docker gateway is disabled").into_response();
     }
 
     let query_raw = req.uri().query().unwrap_or("").to_string();
     let mut scopes = parse_multi_query_param(&query_raw, "scope");
     let mut service = parse_single_query_param(&query_raw, "service")
-        .unwrap_or_else(|| state.config.docker_service_name.clone());
+        .unwrap_or_else(|| sec.docker_service_name.clone());
     let mut account = parse_single_query_param(&query_raw, "account");
 
     let mut creds = parse_basic_auth(req.headers());
@@ -247,6 +261,19 @@ pub async fn docker_token_endpoint(State(state): State<AppState>, req: Request) 
 
     if let Some((user, pass)) = creds {
         if looks_like_api_key(&pass) {
+            if !sec.api_keys_enabled {
+                audit_docker_token(&state, &user, "api_key", &scopes, "disabled").await;
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "errors": [{
+                            "code": "UNAUTHORIZED",
+                            "message": "API Key authentication realm is disabled"
+                        }]
+                    })),
+                )
+                    .into_response();
+            }
             let key = match authenticate_api_key(&state.store, &pass, None, Some(&user)).await {
                 Ok(k) => k,
                 Err(err) => {
@@ -295,7 +322,7 @@ pub async fn docker_token_endpoint(State(state): State<AppState>, req: Request) 
         .to_string();
 
     // Local JWT signing mode (useful when middleware owns the ES256/RS256 token keypair).
-    if state.config.docker_token_mode == DockerTokenMode::LocalSign {
+    if sec.docker_token_mode == DockerTokenMode::LocalSign {
         match sign_local_docker_token(&state, &actor_label, &service, &scopes) {
             Ok(token_resp) => {
                 audit_docker_token(&state, &actor_label, auth_source, &scopes, "ok:local").await;
@@ -335,6 +362,7 @@ pub async fn docker_token_endpoint(State(state): State<AppState>, req: Request) 
     } else if let Some(ref u) = resolved_username {
         upstream_req = apply_upstream_auth(
             &state.config,
+            &sec,
             upstream_req,
             &UpstreamAuth::UserContext {
                 username: u.clone(),
@@ -373,10 +401,11 @@ pub async fn docker_token_endpoint(State(state): State<AppState>, req: Request) 
 }
 
 fn docker_unauthorized_challenge(state: &AppState) -> Response {
+    let sec = state.security.current();
     let challenge = format!(
         "Bearer realm=\"{}/token/\",service=\"{}\"",
         state.config.public_url.trim_end_matches('/'),
-        state.config.docker_service_name
+        sec.docker_service_name
     );
     (
         StatusCode::UNAUTHORIZED,
@@ -471,8 +500,9 @@ fn sign_local_docker_token(
         (Algorithm::RS256, EncodingKey::from_rsa_pem(&pem_bytes)?)
     };
 
+    let sec = state.security.current();
     let now = Utc::now();
-    let ttl = state.config.docker_token_ttl_seconds;
+    let ttl = sec.docker_token_ttl_seconds;
     let exp = now + Duration::seconds(ttl as i64);
 
     let access = scopes
@@ -496,7 +526,7 @@ fn sign_local_docker_token(
         .collect();
 
     let claims = DockerJwtClaims {
-        iss: state.config.docker_token_issuer.clone(),
+        iss: sec.docker_token_issuer.clone(),
         sub: subject.to_string(),
         aud: service.to_string(),
         exp: exp.timestamp(),

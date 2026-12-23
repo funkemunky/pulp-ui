@@ -68,8 +68,9 @@ async fn proxy_content_prefix(state: AppState, target_path: String, req: Request
         .request(method.clone(), &upstream_url);
 
     if let Some(caller) = maybe_caller {
+        let sec = state.security.current();
         copy_proxy_request_headers(&parts.headers, &mut upstream_req, false);
-        upstream_req = apply_upstream_auth(&state.config, upstream_req, &caller.upstream_auth());
+        upstream_req = apply_upstream_auth(&state.config, &sec, upstream_req, &caller.upstream_auth());
     } else {
         // Keep Authorization header intact in case a native Cargo/token header is sent directly to Pulp.
         copy_proxy_request_headers(&parts.headers, &mut upstream_req, true);

@@ -59,21 +59,23 @@ impl AuthenticatedUser {
 }
 
 pub fn build_session_cookie(state: &AppState, session_id: String) -> Cookie<'static> {
+    let sec = state.security.current();
     Cookie::build((SESSION_COOKIE_NAME, session_id))
         .path("/")
         .http_only(true)
         .same_site(SameSite::Lax)
-        .secure(state.config.cookie_secure)
-        .max_age(TimeDuration::hours(state.config.session_ttl_hours))
+        .secure(sec.cookie_secure)
+        .max_age(TimeDuration::hours(sec.session_ttl_hours))
         .build()
 }
 
 pub fn build_clear_session_cookie(state: &AppState) -> Cookie<'static> {
+    let sec = state.security.current();
     Cookie::build((SESSION_COOKIE_NAME, ""))
         .path("/")
         .http_only(true)
         .same_site(SameSite::Lax)
-        .secure(state.config.cookie_secure)
+        .secure(sec.cookie_secure)
         .max_age(TimeDuration::seconds(0))
         .build()
 }
@@ -89,13 +91,14 @@ pub async fn create_user_session(
     basic_password: Option<&str>,
     oidc_id_token: Option<String>,
 ) -> AppResult<SessionRecord> {
+    let sec = state.security.current();
     let session_id = random_token(32);
     let csrf_token = random_token(24);
     let encrypted_credentials = match basic_password {
         Some(pw) => Some(encrypt_string(&state.config.session_secret, pw)?),
         None => None,
     };
-    let expires_at = Utc::now() + Duration::hours(state.config.session_ttl_hours);
+    let expires_at = Utc::now() + Duration::hours(sec.session_ttl_hours);
 
     let record = state
         .store
@@ -207,8 +210,16 @@ pub async fn resolve_api_caller(
     headers: &HeaderMap,
     required_scope: Option<Scope>,
 ) -> AppResult<Option<AuthenticatedUser>> {
+    state.security.maybe_refresh(&state.store).await;
+    let sec = state.security.current();
+
     // 1. Check X-API-Key header
     if let Some(raw_key) = extract_x_api_key(headers) {
+        if !sec.api_keys_enabled {
+            return Err(AppError::Unauthorized(
+                "API Key authentication realm is disabled".into(),
+            ));
+        }
         let key = authenticate_api_key(&state.store, &raw_key, required_scope, None).await?;
         return Ok(Some(user_from_api_key(state, key)));
     }
@@ -216,6 +227,11 @@ pub async fn resolve_api_caller(
     // 2. Check Authorization: Bearer pui_...
     if let Some(token) = extract_bearer_token(headers) {
         if looks_like_api_key(&token) {
+            if !sec.api_keys_enabled {
+                return Err(AppError::Unauthorized(
+                    "API Key authentication realm is disabled".into(),
+                ));
+            }
             let key = authenticate_api_key(&state.store, &token, required_scope, None).await?;
             return Ok(Some(user_from_api_key(state, key)));
         }
@@ -224,6 +240,11 @@ pub async fn resolve_api_caller(
     // 3. Check Authorization: Basic user:pass (where pass may be a pui_ API key or native Pulp password)
     if let Some((username, password)) = parse_basic_auth(headers) {
         if looks_like_api_key(&password) {
+            if !sec.api_keys_enabled {
+                return Err(AppError::Unauthorized(
+                    "API Key authentication realm is disabled".into(),
+                ));
+            }
             let key =
                 authenticate_api_key(&state.store, &password, required_scope, Some(&username))
                     .await?;
@@ -289,7 +310,9 @@ pub async fn trusted_proxy_auth_middleware(
     mut req: Request,
     next: Next,
 ) -> Response {
-    if !state.config.auth_trust_proxy_headers {
+    state.security.maybe_refresh(&state.store).await;
+    let sec = state.security.current();
+    if !sec.auth_trust_proxy_headers {
         return next.run(req).await;
     }
 
@@ -313,8 +336,8 @@ pub async fn trusted_proxy_auth_middleware(
         return next.run(req).await;
     }
 
-    if let Some(expected_secret) = state.config.auth_trust_proxy_secret.as_deref() {
-        let Some(secret_header_name) = state.config.auth_trust_proxy_secret_header.as_deref() else {
+    if let Some(expected_secret) = sec.auth_trust_proxy_secret.as_deref() {
+        let Some(secret_header_name) = sec.auth_trust_proxy_secret_header.as_deref() else {
             return next.run(req).await;
         };
         let provided = req
@@ -329,7 +352,7 @@ pub async fn trusted_proxy_auth_middleware(
 
     let raw_user = req
         .headers()
-        .get(state.config.auth_trust_proxy_user_header.as_str())
+        .get(sec.auth_trust_proxy_user_header.as_str())
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -345,7 +368,7 @@ pub async fn trusted_proxy_auth_middleware(
 
     let email = req
         .headers()
-        .get(state.config.auth_trust_proxy_email_header.as_str())
+        .get(sec.auth_trust_proxy_email_header.as_str())
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -353,7 +376,7 @@ pub async fn trusted_proxy_auth_middleware(
 
     let groups: Vec<String> = req
         .headers()
-        .get(state.config.auth_trust_proxy_groups_header.as_str())
+        .get(sec.auth_trust_proxy_groups_header.as_str())
         .and_then(|v| v.to_str().ok())
         .map(|raw| {
             raw.split(',')
@@ -366,9 +389,7 @@ pub async fn trusted_proxy_auth_middleware(
 
     let is_admin = username == "admin"
         || groups.iter().any(|g| {
-            state
-                .config
-                .oidc_admin_groups
+            sec.oidc_admin_groups
                 .iter()
                 .any(|admin_g| admin_g.eq_ignore_ascii_case(g))
         });

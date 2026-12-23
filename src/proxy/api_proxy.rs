@@ -80,8 +80,9 @@ async fn handle_api_proxy(state: AppState, target_path: String, req: Request) ->
     // Copy safe headers except hop-by-hop, host, cookie, and authorization (replaced by upstream auth strategy).
     copy_proxy_request_headers(&parts.headers, &mut upstream_req, false);
 
+    let sec = state.security.current();
     let upstream_auth = caller.upstream_auth();
-    upstream_req = apply_upstream_auth(&state.config, upstream_req, &upstream_auth);
+    upstream_req = apply_upstream_auth(&state.config, &sec, upstream_req, &upstream_auth);
 
     if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
         let stream = body

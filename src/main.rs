@@ -43,11 +43,26 @@ async fn main() -> Result<()> {
 
     let store = Store::connect(&config.database_url).await?;
     let state = AppState::new(Arc::clone(&config), store.clone())?;
+    state.load_runtime_settings().await?;
 
     // Non-fatal startup warmup for OIDC discovery.
     let oidc_warmup = state.oidc.clone();
     tokio::spawn(async move {
         oidc_warmup.warm_up().await;
+    });
+
+    // Periodic refresh of runtime security settings for multi-replica convergence.
+    let sync_security = state.security.clone();
+    let sync_store = store.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            if let Err(e) = sync_security.refresh_from_store(&sync_store).await {
+                tracing::warn!(error = %e, "Failed periodic runtime security settings sync");
+            }
+        }
     });
 
     // Periodic expired session & OIDC state cleanup.

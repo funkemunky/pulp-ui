@@ -1,0 +1,339 @@
+<div class="nx-sec-source-bar">
+  <div>
+    {% if security.has_db_override %}
+      <span class="badge state-ok">Database Override Active</span>
+      <span class="xs muted" style="margin-left:8px;">
+        Last updated by <strong>{{ security.updated_by }}</strong>
+        {% if !security.updated_at_display.is_empty() %} at {{ security.updated_at_display }}{% endif %}
+      </span>
+    {% else %}
+      <span class="badge badge-slate">Using Environment Defaults</span>
+      <span class="xs muted" style="margin-left:8px;">Loaded from server environment variables; saving below persists encrypted overrides to the database.</span>
+    {% endif %}
+  </div>
+  {% if security.can_edit && security.has_db_override %}
+  <form method="post" action="/system/security/reset" class="inline-form" onsubmit="return confirm('Remove database security overrides and revert to environment variable defaults?');">
+    <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+    <button type="submit" class="btn btn-danger btn-xs">Reset to Env Defaults</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if !security.can_edit %}
+<div class="alert alert-info">
+  You are signed in as a non-administrator (<span class="mono">{{ nav.user.pulp_username }}</span>). Realms &amp; Auth settings are shown read-only; administrator privileges are required to save changes.
+</div>
+{% endif %}
+
+<form method="post" action="/system/security" id="nx-security-form">
+  <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+  <input type="hidden" name="realm_order" id="nx-realm-order-input" value="{{ security.realm_order_csv }}">
+
+  <fieldset {% if !security.can_edit %}disabled{% endif %} style="border:none; min-width:0;">
+    <!-- Card 1: Authentication Realms -->
+    <div class="card">
+      <div class="card-header">
+        <h2>Authentication Realms</h2>
+        <span class="xs muted">Activate, deactivate, and order authentication realms applied across the UI, REST API, and CLI gateways</span>
+      </div>
+      <div class="table-wrap">
+        <table id="nx-realms-table">
+          <thead>
+            <tr>
+              <th style="width:86px;">Order</th>
+              <th>Realm</th>
+              <th>Configuration Summary</th>
+              <th style="width:100px;">Status</th>
+              <th style="width:90px;">Active</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in security.realms %}
+            <tr data-realm-row="{{ r.id }}">
+              <td>
+                <div class="nx-realm-order-btns">
+                  <button type="button" class="btn btn-secondary btn-xs" data-realm-move="up" title="Move up">↑</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-realm-move="down" title="Move down">↓</button>
+                </div>
+              </td>
+              <td>
+                <strong>{{ r.name }}</strong>
+                <div class="xs muted">{{ r.description }}</div>
+              </td>
+              <td class="mono xs muted">{{ r.status_detail }}</td>
+              <td>
+                <span class="badge {% if r.enabled %}state-online{% else %}badge-slate{% endif %}" data-realm-badge="{{ r.id }}">
+                  {% if r.enabled %}Active{% else %}Inactive{% endif %}
+                </span>
+              </td>
+              <td>
+                <label class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    {% if r.id.as_str() == "api_keys" %}name="api_keys_enabled"{% endif %}
+                    data-realm-toggle="{{ r.id }}"
+                    {% if r.enabled %}checked{% endif %}
+                  >
+                  <span class="xs">On</span>
+                </label>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Card 2: Upstream Pulp Auth, Sessions & Admin Groups -->
+    <div class="card">
+      <div class="card-header">
+        <h2>Upstream Pulp Auth, Sessions &amp; Admin Mapping</h2>
+        <span class="xs muted">Controls how authenticated identities propagate to Pulp 3 and how browser sessions are issued</span>
+      </div>
+      <div class="card-body">
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-pulp-auth-mode">Upstream Pulp Auth Mode</label>
+            <select id="sec-pulp-auth-mode" name="pulp_auth_mode">
+              <option value="hybrid" {% if security.pulp_auth_mode.as_str() == "hybrid" %}selected{% endif %}>hybrid (OIDC/API keys → header, Basic → Basic)</option>
+              <option value="remote_user" {% if security.pulp_auth_mode.as_str() == "remote_user" %}selected{% endif %}>remote_user (Always send REMOTE_USER header)</option>
+              <option value="basic" {% if security.pulp_auth_mode.as_str() == "basic" %}selected{% endif %}>basic (HTTP Basic passthrough / service account)</option>
+              <option value="service_account" {% if security.pulp_auth_mode.as_str() == "service_account" %}selected{% endif %}>service_account (Admin Basic + REMOTE_USER header)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="sec-remote-user-header">Upstream Remote User Header</label>
+            <input id="sec-remote-user-header" type="text" name="pulp_remote_user_header" value="{{ security.pulp_remote_user_header }}" class="mono" required>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-pulp-secret-header">Upstream Proxy Shared Secret Header <span class="xs muted">(optional)</span></label>
+            <input id="sec-pulp-secret-header" type="text" name="pulp_proxy_shared_secret_header" value="{{ security.pulp_proxy_shared_secret_header }}" class="mono" placeholder="X-Proxy-Secret">
+          </div>
+          <div class="form-group">
+            <label for="sec-pulp-secret">
+              Upstream Proxy Shared Secret
+              {% if security.has_pulp_proxy_secret %}<span class="badge state-ok" style="margin-left:6px;">Configured</span>{% endif %}
+            </label>
+            <input id="sec-pulp-secret" type="password" name="pulp_proxy_shared_secret" autocomplete="new-password" placeholder="{% if security.has_pulp_proxy_secret %}Leave blank to keep existing secret{% else %}Enter shared secret{% endif %}">
+            {% if security.has_pulp_proxy_secret %}
+            <label class="checkbox-row nx-secret-meta">
+              <input type="checkbox" name="clear_pulp_proxy_shared_secret">
+              <span class="xs muted">Clear stored secret</span>
+            </label>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-session-ttl">Session TTL (hours)</label>
+            <input id="sec-session-ttl" type="number" name="session_ttl_hours" min="1" max="720" value="{{ security.session_ttl_hours }}" required>
+          </div>
+          <div class="form-group">
+            <label for="sec-admin-groups">Admin Groups <span class="xs muted">(comma-separated, used by OIDC &amp; Proxy SSO)</span></label>
+            <input id="sec-admin-groups" type="text" name="oidc_admin_groups" value="{{ security.oidc_admin_groups }}" placeholder="admin, pulp-admins">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="checkbox-row">
+              <input type="checkbox" name="auth_enable_basic_login" data-realm-mirror="pulp_basic" {% if security.auth_enable_basic_login %}checked{% endif %}>
+              <span>Enable Pulp Local Basic Login form (<span class="mono">/login</span>)</span>
+            </label>
+          </div>
+          <div class="form-group">
+            <label class="checkbox-row">
+              <input type="checkbox" name="cookie_secure" {% if security.cookie_secure %}checked{% endif %}>
+              <span>Require HTTPS (<span class="mono">Secure</span> flag on session cookie)</span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 3: OpenID Connect (OIDC / SSO) -->
+    <div class="card">
+      <div class="card-header">
+        <h2>OpenID Connect (OIDC / SSO)</h2>
+        <span class="xs muted">Authorization Code + PKCE S256 provider settings</span>
+      </div>
+      <div class="card-body">
+        <div class="form-group">
+          <label class="checkbox-row">
+            <input type="checkbox" name="oidc_enabled" data-realm-mirror="oidc" {% if security.oidc_enabled %}checked{% endif %}>
+            <span>Enable OpenID Connect (OIDC) Authentication Realm</span>
+          </label>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-oidc-issuer">Issuer URL</label>
+            <input id="sec-oidc-issuer" type="url" name="oidc_issuer_url" value="{{ security.oidc_issuer_url }}" placeholder="https://idp.example.com/realms/pulp">
+          </div>
+          <div class="form-group">
+            <label for="sec-oidc-redirect">Redirect / Callback URL</label>
+            <input id="sec-oidc-redirect" type="url" name="oidc_redirect_url" value="{{ security.oidc_redirect_url }}" placeholder="{{ nav.public_url }}/auth/oidc/callback">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-oidc-client-id">Client ID</label>
+            <input id="sec-oidc-client-id" type="text" name="oidc_client_id" value="{{ security.oidc_client_id }}" placeholder="pulp-ui">
+          </div>
+          <div class="form-group">
+            <label for="sec-oidc-client-secret">
+              Client Secret
+              {% if security.has_oidc_client_secret %}<span class="badge state-ok" style="margin-left:6px;">Configured</span>{% endif %}
+            </label>
+            <input id="sec-oidc-client-secret" type="password" name="oidc_client_secret" autocomplete="new-password" placeholder="{% if security.has_oidc_client_secret %}Leave blank to keep existing secret{% else %}Enter OIDC client secret (optional for public PKCE){% endif %}">
+            {% if security.has_oidc_client_secret %}
+            <label class="checkbox-row nx-secret-meta">
+              <input type="checkbox" name="clear_oidc_client_secret">
+              <span class="xs muted">Clear stored client secret</span>
+            </label>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-oidc-scopes">Scopes</label>
+            <input id="sec-oidc-scopes" type="text" name="oidc_scopes" value="{{ security.oidc_scopes }}" placeholder="openid profile email groups">
+          </div>
+          <div class="form-group">
+            <label for="sec-oidc-user-claim">Username Claim</label>
+            <input id="sec-oidc-user-claim" type="text" name="oidc_username_claim" value="{{ security.oidc_username_claim }}" class="mono" placeholder="preferred_username">
+          </div>
+          <div class="form-group">
+            <label for="sec-oidc-groups-claim">Groups Claim</label>
+            <input id="sec-oidc-groups-claim" type="text" name="oidc_groups_claim" value="{{ security.oidc_groups_claim }}" class="mono" placeholder="groups">
+          </div>
+        </div>
+
+        <div class="form-row" style="align-items:end;">
+          <div class="form-group">
+            <label for="sec-oidc-label">Login Button Label</label>
+            <input id="sec-oidc-label" type="text" name="oidc_button_label" value="{{ security.oidc_button_label }}" placeholder="Sign in with OIDC / SSO">
+          </div>
+          <div class="form-group">
+            <label class="checkbox-row">
+              <input type="checkbox" name="oidc_auto_provision_user" {% if security.oidc_auto_provision_user %}checked{% endif %}>
+              <span>Auto-provision OIDC users in Pulp</span>
+            </label>
+          </div>
+          <div class="form-group" style="text-align:right;">
+            <button type="submit" formaction="/system/security/oidc/test" formnovalidate class="btn btn-secondary btn-sm">Test OIDC Discovery</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 4: Trusted Reverse-Proxy SSO -->
+    <div class="card">
+      <div class="card-header">
+        <h2>Trusted Reverse-Proxy SSO</h2>
+        <span class="xs muted">Accept pre-authenticated identity headers injected by oauth2-proxy or an ingress auth proxy</span>
+      </div>
+      <div class="card-body">
+        <div class="form-group">
+          <label class="checkbox-row">
+            <input type="checkbox" name="auth_trust_proxy_headers" data-realm-mirror="trusted_proxy" {% if security.auth_trust_proxy_headers %}checked{% endif %}>
+            <span>Trust Reverse-Proxy SSO Headers</span>
+          </label>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-proxy-user-h">User Header</label>
+            <input id="sec-proxy-user-h" type="text" name="auth_trust_proxy_user_header" value="{{ security.auth_trust_proxy_user_header }}" class="mono" required>
+          </div>
+          <div class="form-group">
+            <label for="sec-proxy-email-h">Email Header</label>
+            <input id="sec-proxy-email-h" type="text" name="auth_trust_proxy_email_header" value="{{ security.auth_trust_proxy_email_header }}" class="mono" required>
+          </div>
+          <div class="form-group">
+            <label for="sec-proxy-groups-h">Groups Header</label>
+            <input id="sec-proxy-groups-h" type="text" name="auth_trust_proxy_groups_header" value="{{ security.auth_trust_proxy_groups_header }}" class="mono" required>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-proxy-secret-h">Proxy Shared Secret Header <span class="xs muted">(optional)</span></label>
+            <input id="sec-proxy-secret-h" type="text" name="auth_trust_proxy_secret_header" value="{{ security.auth_trust_proxy_secret_header }}" class="mono" placeholder="X-Internal-Proxy-Secret">
+          </div>
+          <div class="form-group">
+            <label for="sec-proxy-secret">
+              Proxy Shared Secret
+              {% if security.has_trust_proxy_secret %}<span class="badge state-ok" style="margin-left:6px;">Configured</span>{% endif %}
+            </label>
+            <input id="sec-proxy-secret" type="password" name="auth_trust_proxy_secret" autocomplete="new-password" placeholder="{% if security.has_trust_proxy_secret %}Leave blank to keep existing secret{% else %}Optional verification secret{% endif %}">
+            {% if security.has_trust_proxy_secret %}
+            <label class="checkbox-row nx-secret-meta">
+              <input type="checkbox" name="clear_auth_trust_proxy_secret">
+              <span class="xs muted">Clear stored secret</span>
+            </label>
+            {% endif %}
+          </div>
+          <div class="form-group">
+            <label for="sec-proxy-logout">Proxy Logout URL <span class="xs muted">(optional)</span></label>
+            <input id="sec-proxy-logout" type="text" name="auth_proxy_logout_url" value="{{ security.auth_proxy_logout_url }}" placeholder="/oauth2/sign_out">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 5: Docker Registry V2 & Bearer Token Realm -->
+    <div class="card">
+      <div class="card-header">
+        <h2>Docker Registry V2 &amp; Bearer Token Realm</h2>
+        <span class="xs muted">Controls OCI <span class="mono">/v2/</span> challenges and <span class="mono">/token/</span> exchange behavior</span>
+      </div>
+      <div class="card-body">
+        <div class="form-group">
+          <label class="checkbox-row">
+            <input type="checkbox" name="docker_gateway_enabled" data-realm-mirror="docker_bearer" {% if security.docker_gateway_enabled %}checked{% endif %}>
+            <span>Enable Docker Registry V2 &amp; Bearer Token Gateway</span>
+          </label>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-docker-mode">Docker Token Mode</label>
+            <select id="sec-docker-mode" name="docker_token_mode">
+              <option value="proxy_pulp" {% if security.docker_token_mode.as_str() == "proxy_pulp" %}selected{% endif %}>proxy_pulp (Forward token signing to Pulp /token/)</option>
+              <option value="local_sign" {% if security.docker_token_mode.as_str() == "local_sign" %}selected{% endif %}>local_sign (Sign ES256/RS256 JWTs locally{% if !security.docker_local_sign_key_configured %} — no key configured{% endif %})</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="sec-docker-svc">Docker Service Name</label>
+            <input id="sec-docker-svc" type="text" name="docker_service_name" value="{{ security.docker_service_name }}" class="mono" required>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="sec-docker-iss">Local JWT Issuer</label>
+            <input id="sec-docker-iss" type="text" name="docker_token_issuer" value="{{ security.docker_token_issuer }}" class="mono" required>
+          </div>
+          <div class="form-group">
+            <label for="sec-docker-ttl">Local JWT TTL (seconds)</label>
+            <input id="sec-docker-ttl" type="number" name="docker_token_ttl_seconds" min="60" max="86400" value="{{ security.docker_token_ttl_seconds }}" required>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {% if security.can_edit %}
+    <div class="nx-sec-savebar">
+      <button type="submit" class="btn btn-primary">Save Security &amp; Realm Settings</button>
+      <span class="xs muted">Changes take effect immediately across auth handlers and persist in the database.</span>
+    </div>
+    {% endif %}
+  </fieldset>
+</form>

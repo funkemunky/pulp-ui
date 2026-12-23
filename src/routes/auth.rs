@@ -64,15 +64,17 @@ pub async fn login_page(
     headers: HeaderMap,
     Query(q): Query<LoginQuery>,
 ) -> Response {
+    state.security.maybe_refresh(&state.store).await;
+    let sec = state.security.current();
     if let Ok(Some(_)) = load_user_from_session(&state, &headers).await {
         return Redirect::to("/").into_response();
     }
     let next = sanitize_redirect_path(q.next).unwrap_or_else(|| "/".to_string());
     HtmlTemplate(LoginTemplate {
         error: q.error,
-        oidc_enabled: state.config.oidc_enabled,
-        oidc_button_label: state.config.oidc_button_label.clone(),
-        basic_enabled: state.config.auth_enable_basic_login,
+        oidc_enabled: sec.oidc_enabled,
+        oidc_button_label: sec.oidc_button_label.clone(),
+        basic_enabled: sec.auth_enable_basic_login,
         next,
         pulp_url: state.config.pulp_url.clone(),
     })
@@ -84,11 +86,13 @@ pub async fn basic_login_submit(
     jar: CookieJar,
     Form(form): Form<BasicLoginForm>,
 ) -> Response {
-    if !state.config.auth_enable_basic_login {
+    state.security.maybe_refresh(&state.store).await;
+    let sec = state.security.current();
+    if !sec.auth_enable_basic_login {
         return HtmlTemplate(LoginTemplate {
             error: Some("Local username/password login is disabled. Use OIDC / SSO.".into()),
-            oidc_enabled: state.config.oidc_enabled,
-            oidc_button_label: state.config.oidc_button_label.clone(),
+            oidc_enabled: sec.oidc_enabled,
+            oidc_button_label: sec.oidc_button_label.clone(),
             basic_enabled: false,
             next: "/".to_string(),
             pulp_url: state.config.pulp_url.clone(),
@@ -121,9 +125,9 @@ pub async fn basic_login_submit(
                 .await;
             return HtmlTemplate(LoginTemplate {
                 error: Some("Invalid Pulp username or password.".into()),
-                oidc_enabled: state.config.oidc_enabled,
-                oidc_button_label: state.config.oidc_button_label.clone(),
-                basic_enabled: state.config.auth_enable_basic_login,
+                oidc_enabled: sec.oidc_enabled,
+                oidc_button_label: sec.oidc_button_label.clone(),
+                basic_enabled: sec.auth_enable_basic_login,
                 next: sanitize_redirect_path(form.next).unwrap_or_else(|| "/".to_string()),
                 pulp_url: state.config.pulp_url.clone(),
             })
@@ -132,9 +136,9 @@ pub async fn basic_login_submit(
         Err(e) => {
             return HtmlTemplate(LoginTemplate {
                 error: Some(format!("Unable to verify credentials against Pulp: {e}")),
-                oidc_enabled: state.config.oidc_enabled,
-                oidc_button_label: state.config.oidc_button_label.clone(),
-                basic_enabled: state.config.auth_enable_basic_login,
+                oidc_enabled: sec.oidc_enabled,
+                oidc_button_label: sec.oidc_button_label.clone(),
+                basic_enabled: sec.auth_enable_basic_login,
                 next: sanitize_redirect_path(form.next).unwrap_or_else(|| "/".to_string()),
                 pulp_url: state.config.pulp_url.clone(),
             })
@@ -309,7 +313,8 @@ pub async fn logout(
             redirect_target = end_url;
         }
     } else if user.auth_source == "proxy" {
-        if let Some(ref proxy_logout) = state.config.auth_proxy_logout_url {
+        let sec = state.security.current();
+        if let Some(ref proxy_logout) = sec.auth_proxy_logout_url {
             redirect_target = proxy_logout.clone();
         }
     }

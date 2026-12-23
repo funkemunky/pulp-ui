@@ -16,7 +16,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::trace::TraceLayer;
 
-use crate::auth::OidcManager;
+use crate::auth::{LiveSecurityConfig, OidcManager};
 use crate::config::Config;
 use crate::db::Store;
 use crate::pulp::PulpClient;
@@ -24,6 +24,7 @@ use crate::pulp::PulpClient;
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
+    pub security: LiveSecurityConfig,
     pub store: Store,
     pub pulp: PulpClient,
     pub oidc: OidcManager,
@@ -31,14 +32,20 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Arc<Config>, store: Store) -> anyhow::Result<Self> {
-        let pulp = PulpClient::new(Arc::clone(&config))?;
-        let oidc = OidcManager::new(Arc::clone(&config))?;
+        let security = LiveSecurityConfig::new(Arc::clone(&config));
+        let pulp = PulpClient::new(Arc::clone(&config), security.clone())?;
+        let oidc = OidcManager::new(Arc::clone(&config), security.clone())?;
         Ok(Self {
             config,
+            security,
             store,
             pulp,
             oidc,
         })
+    }
+
+    pub async fn load_runtime_settings(&self) -> anyhow::Result<()> {
+        self.security.refresh_from_store(&self.store).await
     }
 }
 
@@ -250,8 +257,20 @@ pub fn build_router(state: AppState) -> Router {
         .route("/tasks/purge", post(routes::tasks::purge_tasks))
         .route("/tasks/{id}", get(routes::tasks::task_detail))
         .route("/tasks/{id}/cancel", post(routes::tasks::cancel_task))
-        // System, Domains, Content Guards, Raw API Console, Client Setup
+        // System, Domains, Content Guards, Realms & Auth, Raw API Console, Client Setup
         .route("/system", get(routes::system::system_page))
+        .route(
+            "/system/security",
+            post(routes::system::update_security_settings),
+        )
+        .route(
+            "/system/security/oidc/test",
+            post(routes::system::test_oidc_discovery),
+        )
+        .route(
+            "/system/security/reset",
+            post(routes::system::reset_security_settings),
+        )
         .route("/system/domains", post(routes::system::create_domain))
         .route(
             "/system/content-guards",
