@@ -653,13 +653,30 @@ async fn mock_create_distribution(
 async fn mock_list_content(
     State(s): State<Arc<Mutex<MockPulpState>>>,
     Path((plugin, ctype)): Path<(String, String)>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     let st = s.lock().unwrap();
     let prefix = format!("/pulp/api/v3/content/{plugin}/{ctype}/");
+    let href_filter: Option<Vec<String>> = q
+        .get("pulp_href__in")
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.split(',').map(|p| p.trim().to_string()).collect());
     let results: Vec<Value> = st
         .content_units
         .iter()
-        .filter(|c| c["pulp_href"].as_str().is_some_and(|h| h.starts_with(&prefix)))
+        .filter(|c| {
+            let Some(href) = c["pulp_href"].as_str() else {
+                return false;
+            };
+            if !href.starts_with(&prefix) {
+                return false;
+            }
+            if let Some(ref allow) = href_filter {
+                allow.iter().any(|a| a == href)
+            } else {
+                true
+            }
+        })
         .cloned()
         .collect();
     Json(json!({ "count": results.len(), "results": results }))
@@ -2631,4 +2648,231 @@ async fn test_logout_clears_sessions_and_prevents_relogin_loop() {
         .map(|v| v.to_str().unwrap().to_string())
         .collect();
     assert!(oidc_clear_cookies.iter().any(|c| c.contains("_pulp_oidc=;")));
+}
+
+#[tokio::test]
+async fn test_anonymous_public_repositories_view_and_isolation() {
+    let (pulp_url, pulp_state) = start_mock_pulp().await;
+    {
+        let mut st = pulp_state.lock().unwrap();
+        let base_url = st.base_url.clone();
+        st.repos.push(json!({
+            "pulp_href": "/pulp/api/v3/repositories/container/container/priv-1/",
+            "name": "private-images",
+            "description": "Guarded private repo",
+            "latest_version_href": "/pulp/api/v3/repositories/container/container/priv-1/versions/1/"
+        }));
+        st.distributions.push(json!({
+            "pulp_href": "/pulp/api/v3/distributions/container/container/dist-priv-1/",
+            "name": "private-images",
+            "base_path": "private-images",
+            "base_url": format!("{base_url}/v2/private-images"),
+            "repository": "/pulp/api/v3/repositories/container/container/priv-1/",
+            "private": true,
+            "content_guard": "/pulp/api/v3/contentguards/core/rbac/g-1/"
+        }));
+    }
+
+    // 1. Default (disabled): anonymous GET / still redirects 303 -> /login
+    let cfg_disabled = Config::test_default(pulp_url.clone(), "http://pulp-ui.test:8080".into());
+    let (app_disabled, _) = build_test_app(cfg_disabled).await;
+    let r = app_disabled
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(r.headers().get(LOCATION).unwrap(), "/login");
+
+    // 2. Enabled: anonymous GET / shows ONLY public repos cleanly
+    let mut cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    cfg.auth_allow_anonymous_browse = true;
+    let (app, state) = build_test_app(cfg).await;
+
+    let r = app
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Public Repositories"));
+    assert!(html.contains("Sign In"));
+    assert!(html.contains("maven-releases"));
+    assert!(!html.contains("private-images"));
+    assert!(!html.contains("starter-files"));
+    assert!(!html.contains("Recent Pulp Tasks"));
+    assert!(!html.contains("Recent Middleware Audit"));
+    assert!(!html.contains("Administration"));
+    assert!(!html.contains(">Upload<"));
+
+    // Anonymous /login links back to public repos
+    let r = app
+        .clone()
+        .oneshot(Request::get("/login").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let login_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(login_html.contains("Browse public repositories"));
+
+    // Anonymous /browse redirects to /
+    let r = app
+        .clone()
+        .oneshot(Request::get("/browse?format=maven").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(r.headers().get(LOCATION).unwrap(), "/?format=maven");
+
+    // Anonymous read-only browse of public repo succeeds without upload/manage actions
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/browse/maven/maven/mvn-1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let tree_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(tree_html.contains("demo-1.0.0.jar"));
+    assert!(!tree_html.contains("Manage Repo"));
+    assert!(!tree_html.contains("/artifacts/upload"));
+
+    // Anonymous inspect of asset belonging to public repo shows checksums/snippets without internal admin controls
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/browse/maven/maven/mvn-1/inspect?href=%2Fpulp%2Fapi%2Fv3%2Fcontent%2Fmaven%2Fartifact%2Fmvn-art-1%2F&ct=artifact")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let insp_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(insp_html.contains("098f6bcd4621d373cade4e832627b4f6"));
+    assert!(insp_html.contains("&lt;dependency&gt;"));
+    assert!(!insp_html.contains("Delete Asset"));
+    assert!(!insp_html.contains("Blob JSON"));
+    assert!(!insp_html.contains("Raw Pulp JSON Metadata"));
+
+    // Private/unguarded/non-repo resources remain blocked or return 404
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/browse/container/container/priv-1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/browse/file/file/repo-1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    // IDOR check: inspecting arbitrary non-content href inside public browse returns 404
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/browse/maven/maven/mvn-1/inspect?href=%2Fpulp%2Fapi%2Fv3%2Fusers%2F1%2F")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    // Protected admin & search routes still redirect to /login
+    for protected in [
+        "/repositories",
+        "/users",
+        "/tasks",
+        "/system",
+        "/search",
+        "/artifacts/upload",
+    ] {
+        let r = app
+            .clone()
+            .oneshot(Request::get(protected).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::SEE_OTHER,
+            "Protected route {protected} must redirect unauthenticated users"
+        );
+        assert!(r
+            .headers()
+            .get(LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("/login"));
+    }
+
+    // 3. Authenticated user still receives the full dashboard on GET /
+    let (admin_cookie, admin_csrf) = login_and_get_cookie_csrf(&app, &state).await;
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header(COOKIE, &admin_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let auth_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(auth_html.contains("Welcome to Pulp Repository Manager"));
+
+    // 4. Disabling auth_allow_anonymous_browse in /system/security immediately locks down GET /
+    let disable_body = serde_urlencoded::to_string([
+        ("_csrf", admin_csrf.as_str()),
+        ("pulp_auth_mode", "hybrid"),
+        ("pulp_remote_user_header", "X-Remote-User"),
+        ("session_ttl_hours", "24"),
+        ("auth_enable_basic_login", "on"),
+        ("auth_trust_proxy_user_header", "Remote-User"),
+        ("auth_trust_proxy_email_header", "X-Remote-Email"),
+        ("auth_trust_proxy_groups_header", "X-Remote-Groups"),
+        ("docker_token_mode", "proxy_pulp"),
+        ("docker_service_name", "pulp-ui.test:8080"),
+        ("docker_token_issuer", "pulp-ui"),
+        ("docker_token_ttl_seconds", "900"),
+    ])
+    .unwrap();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/system/security")
+                .header(COOKIE, &admin_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(disable_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+
+    let r = app
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(r.headers().get(LOCATION).unwrap(), "/login");
 }

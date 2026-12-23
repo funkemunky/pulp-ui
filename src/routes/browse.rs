@@ -1,16 +1,17 @@
 use askama::Template;
 use axum::extract::{Path, Query, State};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::auth::RequireWebUser;
+use crate::auth::{maybe_clear_stale_session_cookie, AuthenticatedUser, OptionalWebUser};
 use crate::error::{AppError, AppResult};
 use crate::pulp::client::compute_distribution_url;
 use crate::pulp::types::format_name_for_plugin;
 use crate::pulp::{
     build_content_tree, content_to_view, file_badge, format_bytes, infer_extension_from_filename,
-    str_field, AssetInspectorView, KeyValue, PluginSpec, RepositorySummary, TreeRow,
+    str_field, AssetInspectorView, KeyValue, PluginSpec, RepositorySummary, TreeRow, UpstreamAuth,
 };
 use crate::routes::{build_nav_context, HtmlTemplate, NavContext};
 use crate::AppState;
@@ -85,11 +86,45 @@ impl BrowseRepoTemplate {
     }
 }
 
+#[derive(Template)]
+#[template(path = "public_browse_repo.html")]
+struct PublicBrowseRepoTemplate {
+    plugin: PluginSpec,
+    format_name: String,
+    flavor: String,
+    repo_id: String,
+    repo_name: String,
+    repo_description: String,
+    repo_type: String,
+    distribution_url: String,
+    distribution_base_path: String,
+    selected_version_href: String,
+    selected_content_type: String,
+    initial_filter: String,
+    versions: Vec<BrowseVersionOption>,
+    tree_rows: Vec<TreeRow>,
+    item_count: usize,
+    total_count: usize,
+    page: usize,
+    total_pages: usize,
+    has_prev: bool,
+    has_next: bool,
+    prev_page: usize,
+    next_page: usize,
+}
+
+impl PublicBrowseRepoTemplate {
+    pub fn urlenc(&self, s: &str) -> String {
+        urlencoding::encode(s).into_owned()
+    }
+}
+
 #[derive(Deserialize)]
 pub struct InspectQuery {
     pub href: String,
     pub ct: Option<String>,
     pub return_to: Option<String>,
+    pub version: Option<String>,
 }
 
 #[derive(Template)]
@@ -97,6 +132,7 @@ pub struct InspectQuery {
 pub struct AssetInspectorTemplate {
     pub item: AssetInspectorView,
     pub csrf_token: String,
+    pub is_anonymous: bool,
 }
 
 pub fn validate_pulp_href(href: &str) -> AppResult<&str> {
@@ -113,9 +149,39 @@ pub fn validate_pulp_href(href: &str) -> AppResult<&str> {
 
 pub async fn browse_index(
     State(state): State<AppState>,
-    RequireWebUser(user): RequireWebUser,
+    OptionalWebUser(maybe_user): OptionalWebUser,
+    headers: HeaderMap,
     Query(q): Query<BrowseIndexQuery>,
 ) -> Response {
+    let Some(user) = maybe_user else {
+        state.security.maybe_refresh(&state.store).await;
+        let mut resp = if !state.security.current().auth_allow_anonymous_browse {
+            Redirect::to("/login?next=%2Fbrowse").into_response()
+        } else {
+            let mut target = "/".to_string();
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            let mut has_params = false;
+            if let Some(fmt) = q
+                .format
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "all")
+            {
+                serializer.append_pair("format", fmt);
+                has_params = true;
+            }
+            if let Some(search) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                serializer.append_pair("q", search);
+                has_params = true;
+            }
+            if has_params {
+                target = format!("/?{}", serializer.finish());
+            }
+            Redirect::to(&target).into_response()
+        };
+        maybe_clear_stale_session_cookie(&state, &headers, &mut resp);
+        return resp;
+    };
     let nav = build_nav_context(&state, &user, "browse", None).await;
     let auth = user.upstream_auth();
     let domain = user.domain_opt();
@@ -162,10 +228,16 @@ pub async fn browse_index(
 
 pub async fn browse_repository(
     State(state): State<AppState>,
-    RequireWebUser(user): RequireWebUser,
+    OptionalWebUser(maybe_user): OptionalWebUser,
+    headers: HeaderMap,
     Path((plugin_id, flavor, id)): Path<(String, String, String)>,
     Query(q): Query<BrowseRepoQuery>,
 ) -> AppResult<Response> {
+    let Some(user) = maybe_user else {
+        let mut resp = browse_public_repository(&state, plugin_id, flavor, id, q).await?;
+        maybe_clear_stale_session_cookie(&state, &headers, &mut resp);
+        return Ok(resp);
+    };
     let flash = q.msg.map(|m| {
         (
             m,
@@ -348,7 +420,8 @@ pub async fn browse_repository(
 
 pub async fn inspect_repo_asset(
     State(state): State<AppState>,
-    RequireWebUser(user): RequireWebUser,
+    OptionalWebUser(maybe_user): OptionalWebUser,
+    headers: HeaderMap,
     Path((plugin_id, flavor, id)): Path<(String, String, String)>,
     Query(q): Query<InspectQuery>,
 ) -> AppResult<Response> {
@@ -359,22 +432,275 @@ pub async fn inspect_repo_asset(
         .filter(|s| s.starts_with('/') && !s.starts_with("//"))
         .unwrap_or_else(|| format!("/browse/{plugin_id}/{flavor}/{id}"));
 
-    let item = build_asset_inspector(
+    if let Some(user) = maybe_user {
+        let item = build_asset_inspector(
+            &state,
+            &user,
+            href,
+            &plugin_id,
+            &ct,
+            &plugin_id,
+            &flavor,
+            &id,
+            &return_to,
+        )
+        .await?;
+
+        return Ok(HtmlTemplate(AssetInspectorTemplate {
+            item,
+            csrf_token: user.csrf_token,
+            is_anonymous: false,
+        })
+        .into_response());
+    }
+
+    state.security.maybe_refresh(&state.store).await;
+    if !state.security.current().auth_allow_anonymous_browse {
+        let mut resp = if headers.get("hx-request").is_some() {
+            let mut r = (StatusCode::UNAUTHORIZED, "").into_response();
+            r.headers_mut()
+                .insert("hx-redirect", "/login".parse().unwrap());
+            r
+        } else {
+            Redirect::to("/login").into_response()
+        };
+        maybe_clear_stale_session_cookie(&state, &headers, &mut resp);
+        return Ok(resp);
+    }
+
+    let docker_host = state.config.docker_registry_host();
+    let pub_repo = state
+        .pulp
+        .find_public_repository(
+            &plugin_id,
+            &flavor,
+            &id,
+            &state.config.public_url,
+            &docker_host,
+        )
+        .await
+        .ok_or_else(|| AppError::NotFound("Repository not found".into()))?;
+
+    let expected_prefix = format!("/content/{plugin_id}/");
+    if !href.contains(&expected_prefix) {
+        return Err(AppError::NotFound("Asset not found in public repository".into()));
+    }
+
+    let auth = state.pulp.anonymous_browse_auth();
+    let all_plugins = state.pulp.plugins(&auth).await;
+    let plugin = all_plugins
+        .into_iter()
+        .find(|p| p.id == plugin_id)
+        .ok_or_else(|| AppError::NotFound(format!("Unknown plugin '{plugin_id}'")))?;
+
+    let ct_spec = plugin
+        .content_types
+        .iter()
+        .find(|c| c.slug == ct)
+        .or_else(|| plugin.content_types.first())
+        .ok_or_else(|| AppError::NotFound("Unknown content type".into()))?;
+
+    let versions_prefix = format!("{}versions/", pub_repo.pulp_href);
+    let selected_version_href = q
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| {
+            !v.is_empty()
+                && v.starts_with(&versions_prefix)
+                && !v.contains("..")
+                && !v.contains('\\')
+                && !v.contains('\0')
+        })
+        .map(ToString::to_string)
+        .or_else(|| pub_repo.latest_version_href.clone())
+        .unwrap_or_default();
+
+    let in_repo = state
+        .pulp
+        .verify_content_in_repo_version(
+            &ct_spec.path,
+            &selected_version_href,
+            href,
+            None,
+            &auth,
+        )
+        .await;
+    if !in_repo {
+        return Err(AppError::NotFound("Asset not found in public repository".into()));
+    }
+
+    let item = build_asset_inspector_with_auth(
         &state,
-        &user,
+        &auth,
+        None,
         href,
         &plugin_id,
-        &ct,
+        &ct_spec.slug,
         &plugin_id,
         &flavor,
         &id,
         &return_to,
+        false,
     )
     .await?;
 
-    Ok(HtmlTemplate(AssetInspectorTemplate {
+    let mut resp = HtmlTemplate(AssetInspectorTemplate {
         item,
-        csrf_token: user.csrf_token,
+        csrf_token: String::new(),
+        is_anonymous: true,
+    })
+    .into_response();
+    maybe_clear_stale_session_cookie(&state, &headers, &mut resp);
+    Ok(resp)
+}
+
+async fn browse_public_repository(
+    state: &AppState,
+    plugin_id: String,
+    flavor: String,
+    id: String,
+    q: BrowseRepoQuery,
+) -> AppResult<Response> {
+    state.security.maybe_refresh(&state.store).await;
+    if !state.security.current().auth_allow_anonymous_browse {
+        let next = format!("/browse/{plugin_id}/{flavor}/{id}");
+        return Ok(Redirect::to(&format!("/login?next={}", urlencoding::encode(&next))).into_response());
+    }
+
+    let docker_host = state.config.docker_registry_host();
+    let pub_repo = state
+        .pulp
+        .find_public_repository(
+            &plugin_id,
+            &flavor,
+            &id,
+            &state.config.public_url,
+            &docker_host,
+        )
+        .await
+        .ok_or_else(|| AppError::NotFound("Repository not found".into()))?;
+
+    let auth = state.pulp.anonymous_browse_auth();
+    let all_plugins = state.pulp.plugins(&auth).await;
+    let plugin = all_plugins
+        .into_iter()
+        .find(|p| p.id == plugin_id)
+        .ok_or_else(|| AppError::NotFound(format!("Unknown plugin '{plugin_id}'")))?;
+
+    let latest_version_href = pub_repo.latest_version_href.clone().unwrap_or_default();
+    let versions_prefix = format!("{}versions/", pub_repo.pulp_href);
+    let selected_version_href = q
+        .version
+        .clone()
+        .filter(|v| {
+            !v.is_empty()
+                && v.starts_with(&versions_prefix)
+                && !v.contains("..")
+                && !v.contains('\\')
+                && !v.contains('\0')
+        })
+        .unwrap_or_else(|| latest_version_href.clone());
+
+    let selected_content_type = q
+        .content_type
+        .clone()
+        .filter(|s| !s.is_empty())
+        .or_else(|| plugin.content_types.first().map(|c| c.slug.clone()))
+        .unwrap_or_default();
+
+    let page = q.page.unwrap_or(1).max(1);
+    let offset = (page - 1) * BROWSE_PAGE_SIZE;
+
+    let mut content_items = Vec::new();
+    let mut total_count = 0usize;
+    if !selected_version_href.is_empty() {
+        if let Some(ct_spec) = plugin
+            .content_types
+            .iter()
+            .find(|c| c.slug == selected_content_type)
+            .or_else(|| plugin.content_types.first())
+        {
+            if let Ok(paged) = state
+                .pulp
+                .list_repo_content_paged(
+                    &ct_spec.path,
+                    &selected_version_href,
+                    BROWSE_PAGE_SIZE,
+                    offset,
+                    None,
+                    &auth,
+                )
+                .await
+            {
+                total_count = paged.count;
+                content_items = paged
+                    .results
+                    .iter()
+                    .map(|v| content_to_view(&ct_spec.slug, v))
+                    .collect();
+            }
+        }
+    }
+
+    let item_count = content_items.len();
+    let tree_rows = build_content_tree(&plugin_id, &selected_content_type, &content_items);
+    let total_pages = total_count.div_ceil(BROWSE_PAGE_SIZE).max(1);
+
+    let raw_versions = state
+        .pulp
+        .list_repo_versions(&pub_repo.pulp_href, &auth)
+        .await
+        .unwrap_or_default();
+    let versions: Vec<BrowseVersionOption> = raw_versions
+        .iter()
+        .map(|v| {
+            let href = str_field(v, "pulp_href");
+            let num = v
+                .get("number")
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| crate::pulp::id_from_href(&href));
+            let present_count = v
+                .get("content_summary")
+                .and_then(|s| s.get("present"))
+                .and_then(Value::as_object)
+                .map(|m| {
+                    m.values()
+                        .filter_map(|item| item.get("count").and_then(Value::as_u64))
+                        .sum::<u64>() as usize
+                })
+                .unwrap_or(0);
+            BrowseVersionOption {
+                number: num,
+                pulp_href: href,
+                present_count,
+            }
+        })
+        .collect();
+
+    Ok(HtmlTemplate(PublicBrowseRepoTemplate {
+        format_name: format_name_for_plugin(&plugin.id).to_string(),
+        plugin,
+        flavor,
+        repo_id: id,
+        repo_name: pub_repo.name.clone(),
+        repo_description: pub_repo.description.clone().unwrap_or_default(),
+        repo_type: pub_repo.type_label().to_string(),
+        distribution_url: pub_repo.distribution_url,
+        distribution_base_path: pub_repo.distribution_base_path,
+        selected_version_href,
+        selected_content_type,
+        initial_filter: q.filter.unwrap_or_default(),
+        versions,
+        tree_rows,
+        item_count,
+        total_count,
+        page,
+        total_pages,
+        has_prev: page > 1,
+        has_next: page < total_pages,
+        prev_page: page.saturating_sub(1).max(1),
+        next_page: page + 1,
     })
     .into_response())
 }
@@ -382,7 +708,7 @@ pub async fn inspect_repo_asset(
 #[allow(clippy::too_many_arguments)]
 pub async fn build_asset_inspector(
     state: &AppState,
-    user: &crate::auth::AuthenticatedUser,
+    user: &AuthenticatedUser,
     href: &str,
     plugin_id: &str,
     content_type: &str,
@@ -393,11 +719,41 @@ pub async fn build_asset_inspector(
 ) -> AppResult<AssetInspectorView> {
     let auth = user.upstream_auth();
     let domain = user.domain_opt();
+    build_asset_inspector_with_auth(
+        state,
+        &auth,
+        domain,
+        href,
+        plugin_id,
+        content_type,
+        repo_plugin,
+        repo_flavor,
+        repo_id,
+        return_to,
+        true,
+    )
+    .await
+}
 
-    let raw: Value = state.pulp.get_href_json(href, &auth).await?;
+#[allow(clippy::too_many_arguments)]
+pub async fn build_asset_inspector_with_auth(
+    state: &AppState,
+    auth: &UpstreamAuth,
+    domain: Option<&str>,
+    href: &str,
+    plugin_id: &str,
+    content_type: &str,
+    repo_plugin: &str,
+    repo_flavor: &str,
+    repo_id: &str,
+    return_to: &str,
+    allow_delete: bool,
+) -> AppResult<AssetInspectorView> {
+
+    let raw: Value = state.pulp.get_href_json(href, auth).await?;
     let mut view = content_to_view(content_type, &raw);
 
-    let all_plugins = state.pulp.plugins(&auth).await;
+    let all_plugins = state.pulp.plugins(auth).await;
     let spec = all_plugins.iter().find(|p| p.id == plugin_id);
     let badge_color = spec.map(|p| p.color.clone()).unwrap_or_else(|| "slate".into());
     let format_name = format_name_for_plugin(plugin_id).to_string();
@@ -411,7 +767,7 @@ pub async fn build_asset_inspector(
     let mut created = view.created.clone();
 
     if !view.artifact_href.is_empty() && view.artifact_href.starts_with("/pulp/") {
-        if let Ok(art) = state.pulp.get_artifact_by_href(&view.artifact_href, &auth).await {
+        if let Ok(art) = state.pulp.get_artifact_by_href(&view.artifact_href, auth).await {
             size_human = art.size_human();
             if md5.is_empty() {
                 md5 = art.md5.unwrap_or_default();
@@ -453,7 +809,7 @@ pub async fn build_asset_inspector(
         if content_type == "tags" || !view.extra_href.is_empty() {
             push_attr(&mut attributes, "Tag", &view.display_name);
             if view.extra_href.starts_with("/pulp/") {
-                if let Ok(manifest) = state.pulp.get_href_json::<Value>(&view.extra_href, &auth).await {
+                if let Ok(manifest) = state.pulp.get_href_json::<Value>(&view.extra_href, auth).await {
                     manifest_digest = str_field(&manifest, "digest");
                     if sha256.is_empty() && !manifest_digest.is_empty() {
                         sha256 = manifest_digest.clone();
@@ -522,8 +878,8 @@ pub async fn build_asset_inspector(
     if !repo_plugin.is_empty() && !repo_flavor.is_empty() && !repo_id.is_empty() {
         let repo_href = format!("/pulp/api/v3/repositories/{repo_plugin}/{repo_flavor}/{repo_id}/");
         let (dists, pubs) = tokio::join!(
-            state.pulp.list_all_distributions(domain, &auth, Some(repo_plugin)),
-            state.pulp.list_all_publications(domain, &auth, Some(repo_plugin)),
+            state.pulp.list_all_distributions(domain, auth, Some(repo_plugin)),
+            state.pulp.list_all_publications(domain, auth, Some(repo_plugin)),
         );
         if let Some(d) = dists.iter().find(|d| {
             d.target == repo_href
@@ -580,7 +936,8 @@ pub async fn build_asset_inspector(
     };
 
     let badge = file_badge(&title, content_type, plugin_id);
-    let can_delete = !repo_plugin.is_empty() && !repo_flavor.is_empty() && !repo_id.is_empty();
+    let can_delete =
+        allow_delete && !repo_plugin.is_empty() && !repo_flavor.is_empty() && !repo_id.is_empty();
 
     Ok(AssetInspectorView {
         title,

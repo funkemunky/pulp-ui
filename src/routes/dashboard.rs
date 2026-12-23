@@ -1,16 +1,40 @@
 use askama::Template;
-use axum::extract::State;
-use axum::response::{IntoResponse, Response};
+use axum::extract::{Query, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Redirect, Response};
+use serde::Deserialize;
 
-use crate::auth::RequireWebUser;
+use crate::auth::{maybe_clear_stale_session_cookie, AuthenticatedUser, OptionalWebUser};
 use crate::db::AuditLogRecord;
-use crate::pulp::{PluginSpec, PulpTask};
+use crate::pulp::types::format_name_for_plugin;
+use crate::pulp::{PluginSpec, PulpTask, RepositorySummary};
 use crate::routes::{build_nav_context, HtmlTemplate, NavContext};
 use crate::AppState;
 
 pub struct PluginCard {
     pub spec: PluginSpec,
     pub repo_count: usize,
+}
+
+pub struct PublicFormatOption {
+    pub id: String,
+    pub short_badge: String,
+    pub display_name: String,
+}
+
+#[derive(Deserialize)]
+pub struct PublicIndexQuery {
+    pub q: Option<String>,
+    pub format: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "public_index.html")]
+struct PublicIndexTemplate {
+    repos: Vec<RepositorySummary>,
+    available_formats: Vec<PublicFormatOption>,
+    selected_format: String,
+    search: String,
 }
 
 #[derive(Template)]
@@ -36,8 +60,93 @@ struct DashboardTemplate {
 
 pub async fn index(
     State(state): State<AppState>,
-    RequireWebUser(user): RequireWebUser,
+    OptionalWebUser(maybe_user): OptionalWebUser,
+    headers: HeaderMap,
+    Query(q): Query<PublicIndexQuery>,
 ) -> Response {
+    match maybe_user {
+        Some(user) => render_authenticated_dashboard(state, user).await,
+        None => {
+            let mut resp = render_public_index(&state, q).await;
+            maybe_clear_stale_session_cookie(&state, &headers, &mut resp);
+            resp
+        }
+    }
+}
+
+async fn render_public_index(state: &AppState, q: PublicIndexQuery) -> Response {
+    state.security.maybe_refresh(&state.store).await;
+    if !state.security.current().auth_allow_anonymous_browse {
+        return Redirect::to("/login").into_response();
+    }
+
+    let docker_host = state.config.docker_registry_host();
+    let all_public = state
+        .pulp
+        .list_public_repositories(None, None, &state.config.public_url, &docker_host)
+        .await;
+    let anon_auth = state.pulp.anonymous_browse_auth();
+    let plugins = state.pulp.plugins(&anon_auth).await;
+
+    let mut seen_ids = Vec::new();
+    let mut available_formats = Vec::new();
+    for repo in &all_public {
+        if !seen_ids.contains(&repo.plugin_id) {
+            seen_ids.push(repo.plugin_id.clone());
+            let (short_badge, display_name) = plugins
+                .iter()
+                .find(|p| p.id == repo.plugin_id)
+                .map(|p| (p.short_badge.clone(), p.display_name.clone()))
+                .unwrap_or_else(|| (repo.plugin_badge.clone(), repo.plugin_id.clone()));
+            available_formats.push(PublicFormatOption {
+                id: repo.plugin_id.clone(),
+                short_badge,
+                display_name,
+            });
+        }
+    }
+
+    let selected_format = q
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("all")
+        .to_string();
+    let search = q.q.unwrap_or_default();
+    let search_lc = search.trim().to_ascii_lowercase();
+
+    let repos: Vec<RepositorySummary> = all_public
+        .into_iter()
+        .filter(|r| {
+            if selected_format != "all"
+                && !r.plugin_id.eq_ignore_ascii_case(&selected_format)
+                && !format_name_for_plugin(&r.plugin_id).eq_ignore_ascii_case(&selected_format)
+            {
+                return false;
+            }
+            if !search_lc.is_empty() {
+                let desc = r.description.as_deref().unwrap_or("");
+                if !r.name.to_ascii_lowercase().contains(&search_lc)
+                    && !desc.to_ascii_lowercase().contains(&search_lc)
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    HtmlTemplate(PublicIndexTemplate {
+        repos,
+        available_formats,
+        selected_format,
+        search,
+    })
+    .into_response()
+}
+
+async fn render_authenticated_dashboard(state: AppState, user: AuthenticatedUser) -> Response {
     let nav = build_nav_context(&state, &user, "dashboard", None).await;
     let auth = user.upstream_auth();
     let domain = user.domain_opt();

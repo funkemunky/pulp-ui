@@ -112,6 +112,7 @@ pub struct Config {
     pub auth_trust_proxy_secret_header: Option<String>,
     pub auth_trust_proxy_secret: Option<String>,
     pub auth_proxy_logout_url: Option<String>,
+    pub auth_allow_anonymous_browse: bool,
 
     // OIDC
     pub oidc_enabled: bool,
@@ -185,6 +186,10 @@ impl fmt::Debug for Config {
                 &self.auth_trust_proxy_secret.as_ref().map(|_| "[REDACTED]"),
             )
             .field("auth_proxy_logout_url", &self.auth_proxy_logout_url)
+            .field(
+                "auth_allow_anonymous_browse",
+                &self.auth_allow_anonymous_browse,
+            )
             .field("oidc_enabled", &self.oidc_enabled)
             .field("oidc_issuer_url", &self.oidc_issuer_url)
             .field("oidc_client_id", &self.oidc_client_id)
@@ -268,6 +273,7 @@ impl Config {
         let auth_trust_proxy_secret_header = env_opt("AUTH_TRUST_PROXY_SECRET_HEADER");
         let auth_trust_proxy_secret = env_opt("AUTH_TRUST_PROXY_SECRET");
         let auth_proxy_logout_url = env_opt("AUTH_PROXY_LOGOUT_URL");
+        let auth_allow_anonymous_browse = env_bool("AUTH_ALLOW_ANONYMOUS_BROWSE", false);
 
         let oidc_enabled = env_bool("OIDC_ENABLED", false);
         let oidc_issuer_url = env_opt("OIDC_ISSUER_URL").map(|s| s.trim_end_matches('/').to_string());
@@ -343,6 +349,7 @@ impl Config {
             auth_trust_proxy_secret_header,
             auth_trust_proxy_secret,
             auth_proxy_logout_url,
+            auth_allow_anonymous_browse,
             oidc_enabled,
             oidc_issuer_url,
             oidc_client_id,
@@ -413,6 +420,7 @@ impl Config {
             auth_trust_proxy_secret_header: None,
             auth_trust_proxy_secret: None,
             auth_proxy_logout_url: None,
+            auth_allow_anonymous_browse: false,
             oidc_enabled: false,
             oidc_issuer_url: None,
             oidc_client_id: None,

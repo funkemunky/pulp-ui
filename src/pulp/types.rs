@@ -239,6 +239,8 @@ pub struct RepositorySummary {
     pub distribution_url: String,
     #[serde(default)]
     pub distribution_base_path: String,
+    #[serde(default)]
+    pub is_public: bool,
 }
 
 impl RepositorySummary {
@@ -458,7 +460,18 @@ pub struct DistributionSummary {
     pub base_url: String,
     pub target: String,
     pub is_private: bool,
+    #[serde(default)]
+    pub is_hidden: bool,
     pub content_guard: String,
+}
+
+impl DistributionSummary {
+    pub fn is_public(&self) -> bool {
+        !self.is_private
+            && !self.is_hidden
+            && self.content_guard.trim().is_empty()
+            && !self.flavor.contains("pull-through")
+    }
 }
 
 pub fn format_bytes(bytes: u64) -> String {

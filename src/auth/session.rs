@@ -485,6 +485,35 @@ pub async fn trusted_proxy_auth_middleware(
     resp
 }
 
+pub fn maybe_clear_stale_session_cookie(
+    state: &AppState,
+    headers: &HeaderMap,
+    resp: &mut Response,
+) {
+    if extract_cookie_value(headers, SESSION_COOKIE_NAME).is_some() {
+        let clear_str = build_clear_session_cookie(state).to_string();
+        if let Ok(hv) = HeaderValue::from_str(&clear_str) {
+            resp.headers_mut().append(SET_COOKIE, hv);
+        }
+    }
+}
+
+/// Axum extractor that returns `Some(AuthenticatedUser)` when a valid browser session is present,
+/// or `None` for anonymous visitors.
+pub struct OptionalWebUser(pub Option<AuthenticatedUser>);
+
+impl FromRequestParts<AppState> for OptionalWebUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let user = load_user_from_session(state, &parts.headers).await?;
+        Ok(Self(user))
+    }
+}
+
 /// Axum extractor requiring a logged-in browser session (redirects to `/login` when absent).
 pub struct RequireWebUser(pub AuthenticatedUser);
 
@@ -527,12 +556,7 @@ impl FromRequestParts<AppState> for RequireWebUser {
                     };
                     Redirect::to(&location).into_response()
                 };
-                if extract_cookie_value(&parts.headers, SESSION_COOKIE_NAME).is_some() {
-                    let clear_str = build_clear_session_cookie(state).to_string();
-                    if let Ok(hv) = HeaderValue::from_str(&clear_str) {
-                        resp.headers_mut().append(SET_COOKIE, hv);
-                    }
-                }
+                maybe_clear_stale_session_cookie(state, &parts.headers, &mut resp);
                 Err(WebAuthRejection::Redirect(resp))
             }
             Err(e) => Err(WebAuthRejection::Error(e)),

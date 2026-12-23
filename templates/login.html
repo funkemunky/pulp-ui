@@ -73,6 +73,12 @@
       </form>
       {% endif %}
 
+      {% if allow_anonymous_browse %}
+      <p class="small" style="margin-top: 14px; text-align: center;">
+        <a href="/">← Browse public repositories</a>
+      </p>
+      {% endif %}
+
       <p class="subtle xs" style="margin-top: 18px; text-align: center;">
         Upstream: <span class="mono">{{ pulp_url }}</span>
       </p>

@@ -25,6 +25,7 @@ struct LoginTemplate {
     oidc_button_label: String,
     proxy_login_url: Option<String>,
     basic_enabled: bool,
+    allow_anonymous_browse: bool,
     next: String,
     pulp_url: String,
 }
@@ -87,6 +88,7 @@ pub async fn login_page(
         oidc_button_label: sec.oidc_button_label.clone(),
         proxy_login_url,
         basic_enabled: sec.auth_enable_basic_login,
+        allow_anonymous_browse: sec.auth_allow_anonymous_browse,
         next,
         pulp_url: state.config.pulp_url.clone(),
     })
@@ -110,6 +112,7 @@ pub async fn basic_login_submit(
             oidc_button_label: sec.oidc_button_label.clone(),
             proxy_login_url: derive_proxy_login_url(&sec, "/"),
             basic_enabled: false,
+            allow_anonymous_browse: sec.auth_allow_anonymous_browse,
             next: "/".to_string(),
             pulp_url: state.config.pulp_url.clone(),
         })
@@ -146,6 +149,7 @@ pub async fn basic_login_submit(
                 oidc_button_label: sec.oidc_button_label.clone(),
                 proxy_login_url,
                 basic_enabled: sec.auth_enable_basic_login,
+                allow_anonymous_browse: sec.auth_allow_anonymous_browse,
                 next,
                 pulp_url: state.config.pulp_url.clone(),
             })
@@ -159,6 +163,7 @@ pub async fn basic_login_submit(
                 oidc_button_label: sec.oidc_button_label.clone(),
                 proxy_login_url,
                 basic_enabled: sec.auth_enable_basic_login,
+                allow_anonymous_browse: sec.auth_allow_anonymous_browse,
                 next,
                 pulp_url: state.config.pulp_url.clone(),
             })

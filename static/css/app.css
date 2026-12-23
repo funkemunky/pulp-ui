@@ -483,6 +483,15 @@ code, pre, .mono {
   min-height: 100vh;
 }
 
+.nx-shell-public .nx-main {
+  margin-left: 0;
+}
+
+.nx-shell-public .nx-content {
+  margin-inline: auto;
+  max-width: 1400px;
+}
+
 .nx-sidebar {
   width: var(--sidebar-width);
   flex-shrink: 0;

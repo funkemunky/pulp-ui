@@ -44,6 +44,7 @@ pub struct SecuritySettingsView {
     pub auth_trust_proxy_secret_header: String,
     pub has_trust_proxy_secret: bool,
     pub auth_proxy_logout_url: String,
+    pub auth_allow_anonymous_browse: bool,
     pub oidc_enabled: bool,
     pub oidc_issuer_url: String,
     pub oidc_client_id: String,
@@ -96,6 +97,7 @@ impl SecuritySettingsView {
                 .unwrap_or_default(),
             has_trust_proxy_secret: sec.has_trust_proxy_secret(),
             auth_proxy_logout_url: sec.auth_proxy_logout_url.clone().unwrap_or_default(),
+            auth_allow_anonymous_browse: sec.auth_allow_anonymous_browse,
             oidc_enabled: sec.oidc_enabled,
             oidc_issuer_url: sec.oidc_issuer_url.clone().unwrap_or_default(),
             oidc_client_id: sec.oidc_client_id.clone().unwrap_or_default(),
@@ -207,6 +209,7 @@ pub struct UpdateSecurityForm {
     pub auth_trust_proxy_secret: Option<String>,
     pub clear_auth_trust_proxy_secret: Option<String>,
     pub auth_proxy_logout_url: Option<String>,
+    pub auth_allow_anonymous_browse: Option<String>,
     pub oidc_enabled: Option<String>,
     pub oidc_issuer_url: Option<String>,
     pub oidc_client_id: Option<String>,
@@ -403,6 +406,7 @@ pub async fn update_security_settings(
     let docker_gateway_enabled = is_checked(form.docker_gateway_enabled.as_deref());
     let cookie_secure = is_checked(form.cookie_secure.as_deref());
     let oidc_auto_provision_user = is_checked(form.oidc_auto_provision_user.as_deref());
+    let auth_allow_anonymous_browse = is_checked(form.auth_allow_anonymous_browse.as_deref());
 
     // Prevent accidental full admin lockout.
     if !auth_enable_basic_login && !oidc_enabled && !auth_trust_proxy_headers {
@@ -586,6 +590,7 @@ pub async fn update_security_settings(
         auth_trust_proxy_secret_header,
         auth_trust_proxy_secret,
         auth_proxy_logout_url,
+        auth_allow_anonymous_browse,
         oidc_enabled,
         oidc_issuer_url,
         oidc_client_id,
@@ -623,13 +628,14 @@ pub async fn update_security_settings(
         "/system?section=security",
         "ok",
         Some(format!(
-            "auth_mode={} oidc={} proxy={} basic={} api_keys={} docker={}",
+            "auth_mode={} oidc={} proxy={} basic={} api_keys={} docker={} anon={}",
             next.pulp_auth_mode.as_str(),
             next.oidc_enabled,
             next.auth_trust_proxy_headers,
             next.auth_enable_basic_login,
             next.api_keys_enabled,
-            next.docker_gateway_enabled
+            next.docker_gateway_enabled,
+            next.auth_allow_anonymous_browse
         )),
     )
     .await;

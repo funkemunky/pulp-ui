@@ -127,6 +127,7 @@ pub async fn search_inspect(
     Ok(HtmlTemplate(AssetInspectorTemplate {
         item,
         csrf_token: user.csrf_token,
+        is_anonymous: false,
     })
     .into_response())
 }

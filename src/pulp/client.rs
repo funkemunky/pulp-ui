@@ -638,26 +638,111 @@ impl PulpClient {
             self.list_all_publications(domain, auth, filter_plugin),
         );
 
-        let pub_to_repo: std::collections::HashMap<&str, &str> = publications
+        let pub_to_repo: std::collections::HashMap<&str, String> = publications
             .iter()
-            .filter(|p| !p.pulp_href.is_empty() && !p.repository.is_empty())
-            .map(|p| (p.pulp_href.as_str(), p.repository.as_str()))
+            .filter(|p| !p.pulp_href.is_empty())
+            .filter_map(|p| {
+                let repo_href = if !p.repository.is_empty() {
+                    Some(p.repository.clone())
+                } else if let Some((prefix, _)) = p.repository_version.split_once("/versions/") {
+                    if !prefix.is_empty() {
+                        Some(format!("{prefix}/"))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                repo_href.map(|r| (p.pulp_href.as_str(), r))
+            })
             .collect();
 
         for repo in &mut repos {
-            if let Some(dist) = distributions.iter().find(|d| {
-                d.target == repo.pulp_href
-                    || pub_to_repo
-                        .get(d.target.as_str())
-                        .is_some_and(|r| *r == repo.pulp_href)
-                    || (d.plugin_id == repo.plugin_id && d.name == repo.name)
-            }) {
+            let matching: Vec<&DistributionSummary> = distributions
+                .iter()
+                .filter(|d| dist_matches_repo(d, repo, &pub_to_repo))
+                .collect();
+            if let Some(dist) = matching
+                .iter()
+                .copied()
+                .find(|d| d.is_public())
+                .or_else(|| matching.first().copied())
+            {
                 repo.distribution_base_path = dist.base_path.clone();
-                repo.distribution_url =
-                    compute_distribution_url(&dist.plugin_id, &dist.base_path, &dist.base_url, public_url, docker_host);
+                repo.distribution_url = compute_distribution_url(
+                    &dist.plugin_id,
+                    &dist.base_path,
+                    &dist.base_url,
+                    public_url,
+                    docker_host,
+                );
+                repo.is_public = dist.is_public();
             }
         }
         repos
+    }
+
+    pub fn anonymous_browse_auth(&self) -> UpstreamAuth {
+        if self.config.pulp_admin_username.is_some() && self.config.pulp_admin_password.is_some() {
+            UpstreamAuth::ServiceAccount
+        } else {
+            UpstreamAuth::Anonymous
+        }
+    }
+
+    pub async fn list_public_repositories(
+        &self,
+        filter_plugin: Option<&str>,
+        search: Option<&str>,
+        public_url: &str,
+        docker_host: &str,
+    ) -> Vec<RepositorySummary> {
+        let auth = self.anonymous_browse_auth();
+        self.list_repositories_enriched(None, &auth, filter_plugin, search, public_url, docker_host)
+            .await
+            .into_iter()
+            .filter(|r| r.is_public)
+            .collect()
+    }
+
+    pub async fn find_public_repository(
+        &self,
+        plugin_id: &str,
+        flavor: &str,
+        id: &str,
+        public_url: &str,
+        docker_host: &str,
+    ) -> Option<RepositorySummary> {
+        self.list_public_repositories(Some(plugin_id), None, public_url, docker_host)
+            .await
+            .into_iter()
+            .find(|r| r.flavor == flavor && r.id == id)
+    }
+
+    pub async fn verify_content_in_repo_version(
+        &self,
+        content_path: &str,
+        repository_version_href: &str,
+        content_href: &str,
+        domain: Option<&str>,
+        auth: &UpstreamAuth,
+    ) -> bool {
+        if repository_version_href.is_empty() || content_href.is_empty() {
+            return false;
+        }
+        let sep = if content_path.contains('?') { '&' } else { '?' };
+        let path = format!(
+            "{content_path}{sep}repository_version={}&pulp_href__in={}&limit=50",
+            urlencoding::encode(repository_version_href),
+            urlencoding::encode(content_href),
+        );
+        match self.get_json::<PaginatedResponse<Value>>(&path, domain, auth).await {
+            Ok(page) => page
+                .results
+                .iter()
+                .any(|v| str_field(v, "pulp_href") == content_href),
+            Err(_) => false,
+        }
     }
 
     pub async fn update_repository(
@@ -1063,6 +1148,7 @@ impl PulpClient {
                             base_url: str_field(&v, "base_url"),
                             target,
                             is_private: v.get("private").and_then(Value::as_bool).unwrap_or(false),
+                            is_hidden: v.get("hidden").and_then(Value::as_bool).unwrap_or(false),
                             content_guard: str_field(&v, "content_guard"),
                         });
                     }
@@ -1209,6 +1295,22 @@ fn parse_repo_summary(spec: &PluginSpec, flavor: &str, v: &Value) -> RepositoryS
         repo_type,
         distribution_url: String::new(),
         distribution_base_path: String::new(),
+        is_public: false,
+    }
+}
+
+fn dist_matches_repo(
+    dist: &DistributionSummary,
+    repo: &RepositorySummary,
+    pub_to_repo: &std::collections::HashMap<&str, String>,
+) -> bool {
+    if !dist.target.is_empty() {
+        dist.target == repo.pulp_href
+            || pub_to_repo
+                .get(dist.target.as_str())
+                .is_some_and(|r| r == &repo.pulp_href)
+    } else {
+        dist.plugin_id == repo.plugin_id && dist.name == repo.name
     }
 }
 

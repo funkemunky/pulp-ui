@@ -18,7 +18,7 @@
     {% if !item.path.is_empty() %}
     <button type="button" class="btn btn-secondary btn-sm" data-copy="{{ item.path }}">Copy Path</button>
     {% endif %}
-    {% if !item.artifact_href.is_empty() %}
+    {% if !is_anonymous && !item.artifact_href.is_empty() %}
     <a href="{{ item.artifact_href }}" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">Blob JSON</a>
     {% endif %}
   </div>
@@ -37,7 +37,9 @@
     {% for attr in item.attributes %}
     <tr><th>{{ attr.key }}</th><td class="mono">{{ attr.value }}</td></tr>
     {% endfor %}
+    {% if !is_anonymous %}
     <tr><th>Content Href</th><td class="mono xs">{{ item.content_href }}</td></tr>
+    {% endif %}
   </table>
 </div>
 
@@ -82,12 +84,14 @@
 </div>
 {% endif %}
 
+{% if !is_anonymous %}
 <div class="nx-inspector-section">
   <details>
     <summary class="small muted" style="cursor:pointer; font-weight:600;">Raw Pulp JSON Metadata</summary>
     <div class="code-block" style="margin-top:8px; max-height:260px; overflow:auto;">{{ item.raw_json }}</div>
   </details>
 </div>
+{% endif %}
 
 {% if item.can_delete %}
 <div class="nx-inspector-section">

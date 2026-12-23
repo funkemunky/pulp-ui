@@ -1,0 +1,168 @@
+{% extends "public_base.html" %}
+{% block title %}Browse {{ repo_name }}{% endblock %}
+{% block content %}
+<div class="nx-breadcrumb">
+  <a href="/">Public Repositories</a>
+  <span>/</span>
+  <span>{{ repo_name }}</span>
+</div>
+
+<div class="nx-page-header">
+  <div>
+    <h1>
+      <span class="badge badge-{{ plugin.color }}">{{ plugin.short_badge }}</span>
+      <span>{{ repo_name }}</span>
+      <span class="badge state-{{ repo_type }}">{{ repo_type }}</span>
+    </h1>
+    <p>
+      {% if repo_description.is_empty() %}{{ plugin.display_name }} ({{ format_name }}){% else %}{{ repo_description }}{% endif %}
+      {% if !distribution_url.is_empty() %}
+      · <span class="mono xs">{{ distribution_url }}</span>
+      {% endif %}
+    </p>
+  </div>
+  <div class="header-actions">
+    {% if !distribution_url.is_empty() %}
+    <button
+      type="button"
+      class="btn btn-primary btn-sm"
+      data-url-modal
+      data-url-modal-title="{{ repo_name }} ({{ format_name }})"
+      data-url-modal-url="{{ distribution_url }}"
+      data-url-modal-hint="Base path: {{ distribution_base_path }}"
+    >Copy URL</button>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card" style="margin-bottom:12px;">
+  <div class="nx-toolbar">
+    <form method="get" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+      {% if plugin.content_types.len() > 1 %}
+      <label class="xs muted" for="browse-ct"><strong>Content:</strong></label>
+      <select id="browse-ct" name="content_type" onchange="this.form.submit()">
+        {% for ct in plugin.content_types %}
+        <option value="{{ ct.slug }}" {% if selected_content_type.as_str() == ct.slug.as_str() %}selected{% endif %}>{{ ct.label }}</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+      {% if !versions.is_empty() %}
+      <label class="xs muted" for="browse-ver"><strong>Version:</strong></label>
+      <select id="browse-ver" name="version" onchange="this.form.submit()">
+        {% for v in versions %}
+        <option value="{{ v.pulp_href }}" {% if selected_version_href.as_str() == v.pulp_href.as_str() %}selected{% endif %}>
+          v{{ v.number }} ({{ v.present_count }} items)
+        </option>
+        {% endfor %}
+      </select>
+      {% endif %}
+    </form>
+
+    <span class="nx-toolbar-spacer"></span>
+
+    <input id="tree-filter-input" type="text" value="{{ initial_filter }}" placeholder="Filter tree path or name..." style="min-width:210px;">
+    <button type="button" id="tree-expand-all" class="btn btn-secondary btn-xs">Expand All</button>
+    <button type="button" id="tree-collapse-all" class="btn btn-secondary btn-xs">Collapse All</button>
+  </div>
+</div>
+
+<div class="nx-split">
+  <section class="nx-pane" aria-label="Component tree">
+    <div class="card-header">
+      <h2>Tree Browser</h2>
+      <span class="xs muted">
+        Showing <strong>{{ item_count }}</strong> of <strong>{{ total_count }}</strong> items
+        {% if total_pages > 1 %} · Page {{ page }}/{{ total_pages }}{% endif %}
+      </span>
+    </div>
+
+    {% if tree_rows.is_empty() %}
+    <div class="empty-state">
+      <p>No content units found in this repository version.</p>
+    </div>
+    {% else %}
+    <div id="nx-browse-tree" class="nx-tree">
+      {% for row in tree_rows %}
+        {% if row.is_folder %}
+        <button
+          type="button"
+          class="nx-tree-row nx-tree-folder"
+          style="--depth: {{ row.depth }};"
+          data-node-id="{{ row.node_id }}"
+          data-parent-id="{{ row.parent_id }}"
+          data-depth="{{ row.depth }}"
+          data-is-folder="true"
+          data-collapsed="false"
+          data-full-path="{{ row.full_path }}"
+        >
+          <svg class="nx-tree-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="6 9 12 15 18 9"/></svg>
+          <svg class="nx-tree-icon folder" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>
+          <span class="nx-tree-label">{{ row.label }}</span>
+          <span class="nx-tree-meta">{{ row.child_count }}</span>
+        </button>
+        {% else %}
+        <button
+          type="button"
+          class="nx-tree-row nx-tree-file"
+          style="--depth: {{ row.depth }};"
+          data-node-id="{{ row.node_id }}"
+          data-parent-id="{{ row.parent_id }}"
+          data-depth="{{ row.depth }}"
+          data-is-folder="false"
+          data-full-path="{{ row.full_path }}"
+          hx-get="/browse/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/inspect?href={{ self.urlenc(row.content_href) }}&ct={{ self.urlenc(row.content_type) }}&version={{ self.urlenc(selected_version_href) }}"
+          hx-target="#asset-inspector"
+          hx-swap="innerHTML"
+        >
+          <span style="width:14px; flex-shrink:0;"></span>
+          <svg class="nx-tree-icon file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span class="nx-tree-label">{{ row.label }}</span>
+          {% if !row.size_human.is_empty() %}
+          <span class="nx-tree-meta">{{ row.size_human }}</span>
+          {% endif %}
+          <span class="badge badge-{{ plugin.color }}" style="font-size:9px; padding:1px 4px;">{{ row.badge }}</span>
+        </button>
+        {% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if total_pages > 1 %}
+    <div class="nx-toolbar" style="border-top:1px solid var(--border-subtle); border-bottom:none;">
+      {% if has_prev %}
+      <a class="btn btn-secondary btn-xs" href="?content_type={{ selected_content_type }}&version={{ self.urlenc(selected_version_href) }}&page={{ prev_page }}">← Prev</a>
+      {% endif %}
+      <span class="nx-toolbar-spacer"></span>
+      <span class="xs muted">Page {{ page }} of {{ total_pages }}</span>
+      <span class="nx-toolbar-spacer"></span>
+      {% if has_next %}
+      <a class="btn btn-secondary btn-xs" href="?content_type={{ selected_content_type }}&version={{ self.urlenc(selected_version_href) }}&page={{ next_page }}">Next →</a>
+      {% endif %}
+    </div>
+    {% endif %}
+  </section>
+
+  <aside class="nx-pane nx-inspector-wrap" aria-label="Asset inspector">
+    <div class="card-header">
+      <h2>Asset &amp; Component Inspector</h2>
+      <span class="xs muted">Read-only metadata &amp; checksums</span>
+    </div>
+    <div id="asset-inspector">
+      <div class="empty-state">
+        <p><strong>Select an item from the tree</strong></p>
+        <p class="xs muted" style="margin-top:6px;">
+          Click any file, package, tag, or manifest on the left to inspect its coordinates, checksums, download URL, and client snippets.
+        </p>
+      </div>
+      <div class="nx-inspector-section" style="border-top:1px solid var(--border-subtle);">
+        <div class="nx-inspector-title">Repository Summary</div>
+        <table class="nx-kv-table">
+          <tr><th>Format</th><td><span class="badge badge-{{ plugin.color }}">{{ plugin.short_badge }}</span> {{ format_name }}</td></tr>
+          <tr><th>Type</th><td><span class="badge state-{{ repo_type }}">{{ repo_type }}</span></td></tr>
+          <tr><th>Total Items</th><td>{{ total_count }}</td></tr>
+        </table>
+      </div>
+    </div>
+  </aside>
+</div>
+{% endblock %}

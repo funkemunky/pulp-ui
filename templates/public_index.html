@@ -1,0 +1,87 @@
+{% extends "public_base.html" %}
+{% block title %}Public Repositories{% endblock %}
+{% block content %}
+<div class="nx-page-header">
+  <div>
+    <h1>Public Repositories</h1>
+    <p>Browse publicly available packages, container images, and artifacts.</p>
+  </div>
+</div>
+
+<div class="card">
+  <form method="get" action="/" class="nx-toolbar">
+    <select name="format" onchange="this.form.submit()" aria-label="Filter by format">
+      <option value="all" {% if selected_format.as_str() == "all" %}selected{% endif %}>All formats</option>
+      {% for f in available_formats %}
+      <option value="{{ f.id }}" {% if f.id.as_str() == selected_format.as_str() %}selected{% endif %}>{{ f.short_badge }} · {{ f.display_name }}</option>
+      {% endfor %}
+    </select>
+    <input type="text" name="q" value="{{ search }}" placeholder="Filter public repositories..." style="min-width:260px;">
+    <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+    {% if selected_format.as_str() != "all" || !search.is_empty() %}
+    <a href="/" class="btn btn-secondary btn-sm">Clear</a>
+    {% endif %}
+    <span class="nx-toolbar-spacer"></span>
+    <span class="small muted"><strong>{{ repos.len() }}</strong> public repositories</span>
+  </form>
+
+  {% if repos.is_empty() %}
+  <div class="empty-state">
+    <p>No public repositories matched your filter.</p>
+    {% if selected_format.as_str() != "all" || !search.is_empty() %}
+    <p style="margin-top:10px;"><a href="/" class="btn btn-secondary btn-sm">Show all public repositories</a></p>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Format</th>
+          <th>URL</th>
+          <th>Browse</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in repos %}
+        <tr>
+          <td>
+            <a href="{{ r.browse_url() }}"><strong>{{ r.name }}</strong></a>
+            {% if let Some(desc) = r.description %}
+              {% if !desc.is_empty() %}
+              <div class="small muted">{{ desc }}</div>
+              {% endif %}
+            {% endif %}
+          </td>
+          <td><span class="badge state-{{ r.type_label() }}">{{ r.type_label() }}</span></td>
+          <td>
+            <span class="badge badge-{{ r.plugin_color }}">{{ r.plugin_badge }}</span>
+            <span class="mono xs muted" style="margin-left:4px;">{{ r.format_name() }}</span>
+          </td>
+          <td>
+            {% if !r.distribution_url.is_empty() %}
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              data-url-modal
+              data-url-modal-title="{{ r.name }} ({{ r.format_name() }})"
+              data-url-modal-url="{{ r.distribution_url }}"
+              data-url-modal-hint="Distribution base path: {{ r.distribution_base_path }}"
+            >Copy URL</button>
+            {% else %}
+            <span class="xs subtle">—</span>
+            {% endif %}
+          </td>
+          <td>
+            <a href="{{ r.browse_url() }}" class="btn btn-primary btn-xs">Browse</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

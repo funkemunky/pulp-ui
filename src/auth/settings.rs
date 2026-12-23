@@ -54,6 +54,7 @@ pub struct EffectiveSecuritySettings {
     pub auth_trust_proxy_secret_header: Option<String>,
     pub auth_trust_proxy_secret: Option<String>,
     pub auth_proxy_logout_url: Option<String>,
+    pub auth_allow_anonymous_browse: bool,
 
     // OpenID Connect (OIDC)
     pub oidc_enabled: bool,
@@ -97,6 +98,10 @@ impl fmt::Debug for EffectiveSecuritySettings {
             .field("auth_enable_basic_login", &self.auth_enable_basic_login)
             .field("auth_trust_proxy_headers", &self.auth_trust_proxy_headers)
             .field(
+                "auth_allow_anonymous_browse",
+                &self.auth_allow_anonymous_browse,
+            )
+            .field(
                 "auth_trust_proxy_secret",
                 &self.auth_trust_proxy_secret.as_ref().map(|_| "[REDACTED]"),
             )
@@ -133,6 +138,7 @@ impl EffectiveSecuritySettings {
             auth_trust_proxy_secret_header: config.auth_trust_proxy_secret_header.clone(),
             auth_trust_proxy_secret: config.auth_trust_proxy_secret.clone(),
             auth_proxy_logout_url: config.auth_proxy_logout_url.clone(),
+            auth_allow_anonymous_browse: config.auth_allow_anonymous_browse,
             oidc_enabled: config.oidc_enabled,
             oidc_issuer_url: config.oidc_issuer_url.clone(),
             oidc_client_id: config.oidc_client_id.clone(),
@@ -264,6 +270,8 @@ struct StoredSecuritySettings {
     auth_trust_proxy_secret_header: Option<String>,
     encrypted_auth_trust_proxy_secret: Option<String>,
     auth_proxy_logout_url: Option<String>,
+    #[serde(default)]
+    auth_allow_anonymous_browse: Option<bool>,
     oidc_enabled: bool,
     oidc_issuer_url: Option<String>,
     oidc_client_id: Option<String>,
@@ -308,6 +316,7 @@ impl StoredSecuritySettings {
             auth_trust_proxy_secret_header: s.auth_trust_proxy_secret_header.clone(),
             encrypted_auth_trust_proxy_secret: enc(&s.auth_trust_proxy_secret)?,
             auth_proxy_logout_url: s.auth_proxy_logout_url.clone(),
+            auth_allow_anonymous_browse: Some(s.auth_allow_anonymous_browse),
             oidc_enabled: s.oidc_enabled,
             oidc_issuer_url: s.oidc_issuer_url.clone(),
             oidc_client_id: s.oidc_client_id.clone(),
@@ -330,6 +339,7 @@ impl StoredSecuritySettings {
     fn into_effective(
         self,
         session_secret: &str,
+        default_allow_anonymous_browse: bool,
         updated_by: String,
         updated_at: DateTime<Utc>,
     ) -> Result<EffectiveSecuritySettings> {
@@ -357,6 +367,9 @@ impl StoredSecuritySettings {
             auth_trust_proxy_secret_header: self.auth_trust_proxy_secret_header,
             auth_trust_proxy_secret: dec(self.encrypted_auth_trust_proxy_secret)?,
             auth_proxy_logout_url: self.auth_proxy_logout_url,
+            auth_allow_anonymous_browse: self
+                .auth_allow_anonymous_browse
+                .unwrap_or(default_allow_anonymous_browse),
             oidc_enabled: self.oidc_enabled,
             oidc_issuer_url: self.oidc_issuer_url,
             oidc_client_id: self.oidc_client_id,
@@ -408,6 +421,7 @@ impl LiveSecurityConfig {
                     .context("Failed to deserialize stored security_settings JSON")?;
                 Arc::new(stored.into_effective(
                     &self.base_config.session_secret,
+                    self.base_config.auth_allow_anonymous_browse,
                     rec.updated_by,
                     rec.updated_at,
                 )?)
