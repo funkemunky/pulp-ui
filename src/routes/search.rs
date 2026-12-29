@@ -72,7 +72,7 @@ pub async fn search_page(
     let results = if has_searched {
         state
             .pulp
-            .search_content(domain, &auth, &params, &nav.public_url, &nav.docker_host)
+            .search_content_with_context(domain, &auth, &params, &all_plugins, &repos)
             .await
     } else {
         Vec::new()

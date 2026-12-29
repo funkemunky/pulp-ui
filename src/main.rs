@@ -51,6 +51,21 @@ async fn main() -> Result<()> {
         oidc_warmup.warm_up().await;
     });
 
+    // Non-fatal startup warmup for Pulp plugin metadata and public catalog.
+    let pulp_warmup = state.pulp.clone();
+    let security_warmup = state.security.clone();
+    let config_warmup = Arc::clone(&config);
+    tokio::spawn(async move {
+        let anon_auth = pulp_warmup.anonymous_browse_auth();
+        let _ = pulp_warmup.plugins(&anon_auth).await;
+        if security_warmup.current().auth_allow_anonymous_browse {
+            let docker_host = config_warmup.docker_registry_host();
+            let _ = pulp_warmup
+                .list_public_repositories(None, None, &config_warmup.public_url, &docker_host)
+                .await;
+        }
+    });
+
     // Periodic refresh of runtime security settings for multi-replica convergence.
     let sync_security = state.security.clone();
     let sync_store = store.clone();

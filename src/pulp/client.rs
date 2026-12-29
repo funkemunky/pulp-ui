@@ -2,11 +2,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use futures_util::stream::{self, StreamExt};
 use reqwest::multipart::{Form, Part};
 use reqwest::{Client, Method, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::auth::LiveSecurityConfig;
 use crate::config::Config;
@@ -15,9 +16,28 @@ use crate::pulp::auth_strategy::{apply_upstream_auth, UpstreamAuth};
 use crate::pulp::plugins::{builtin_plugins, discover_plugins, id_from_href, PluginSpec};
 use crate::pulp::types::*;
 
+const PLUGIN_CACHE_TTL: Duration = Duration::from_secs(900);
+const PLUGIN_CACHE_DEGRADED_TTL: Duration = Duration::from_secs(300);
+const STATUS_CACHE_TTL: Duration = Duration::from_secs(15);
+const PULP_LIST_CONCURRENCY: usize = 6;
+const PULP_ENRICHED_LIST_CONCURRENCY: usize = 4;
+
 struct PluginCache {
     plugins: Vec<PluginSpec>,
     domains_enabled: bool,
+    openapi_loaded: bool,
+    fetched_at: Instant,
+}
+
+struct StatusCache {
+    status: PulpStatus,
+    fetched_at: Instant,
+}
+
+struct PublicCatalogCache {
+    repos: Vec<RepositorySummary>,
+    public_url: String,
+    docker_host: String,
     fetched_at: Instant,
 }
 
@@ -27,6 +47,11 @@ pub struct PulpClient {
     security: LiveSecurityConfig,
     http: Client,
     plugin_cache: Arc<RwLock<Option<PluginCache>>>,
+    plugin_refresh_lock: Arc<Mutex<()>>,
+    status_cache: Arc<RwLock<Option<StatusCache>>>,
+    status_refresh_lock: Arc<Mutex<()>>,
+    public_catalog_cache: Arc<RwLock<Option<PublicCatalogCache>>>,
+    public_catalog_refresh_lock: Arc<Mutex<()>>,
 }
 
 impl PulpClient {
@@ -47,6 +72,11 @@ impl PulpClient {
             security,
             http,
             plugin_cache: Arc::new(RwLock::new(None)),
+            plugin_refresh_lock: Arc::new(Mutex::new(())),
+            status_cache: Arc::new(RwLock::new(None)),
+            status_refresh_lock: Arc::new(Mutex::new(())),
+            public_catalog_cache: Arc::new(RwLock::new(None)),
+            public_catalog_refresh_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -165,7 +195,15 @@ impl PulpClient {
         let de = self.domains_enabled().await;
         let url = self.api_url(domain, path, de);
         let resp = self.send_request(Method::POST, &url, auth, Some(body)).await?;
-        self.parse_json_response(resp).await
+        let parsed = self.parse_json_response(resp).await?;
+        let clean = path.trim_start_matches('/');
+        if clean.starts_with("repositories/")
+            || clean.starts_with("distributions/")
+            || clean.starts_with("publications/")
+        {
+            self.invalidate_public_catalog_cache().await;
+        }
+        Ok(parsed)
     }
 
     pub async fn post_href_json<T: DeserializeOwned>(
@@ -176,7 +214,11 @@ impl PulpClient {
     ) -> AppResult<T> {
         let url = self.href_to_url(href);
         let resp = self.send_request(Method::POST, &url, auth, Some(body)).await?;
-        self.parse_json_response(resp).await
+        let parsed = self.parse_json_response(resp).await?;
+        if href.contains("/repositories/") {
+            self.invalidate_public_catalog_cache().await;
+        }
+        Ok(parsed)
     }
 
     pub async fn patch_href_json<T: DeserializeOwned>(
@@ -187,7 +229,14 @@ impl PulpClient {
     ) -> AppResult<T> {
         let url = self.href_to_url(href);
         let resp = self.send_request(Method::PATCH, &url, auth, Some(body)).await?;
-        self.parse_json_response(resp).await
+        let parsed = self.parse_json_response(resp).await?;
+        if href.contains("/repositories/")
+            || href.contains("/distributions/")
+            || href.contains("/publications/")
+        {
+            self.invalidate_public_catalog_cache().await;
+        }
+        Ok(parsed)
     }
 
     pub async fn delete_href(&self, href: &str, auth: &UpstreamAuth) -> AppResult<Option<String>> {
@@ -197,6 +246,12 @@ impl PulpClient {
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(AppError::Upstream(status.as_u16(), extract_pulp_error(&text)));
+        }
+        if href.contains("/repositories/")
+            || href.contains("/distributions/")
+            || href.contains("/publications/")
+        {
+            self.invalidate_public_catalog_cache().await;
         }
         // DELETE often returns 202 with `{"task": "..."}` or 204 No Content.
         if let Ok(val) = serde_json::from_str::<Value>(&text) {
@@ -224,6 +279,29 @@ impl PulpClient {
         self.get_json("status/", None, auth).await
     }
 
+    pub async fn get_status_cached(&self, auth: &UpstreamAuth) -> AppResult<PulpStatus> {
+        if let Some(cache) = self.status_cache.read().await.as_ref() {
+            if cache.fetched_at.elapsed() < STATUS_CACHE_TTL {
+                return Ok(cache.status.clone());
+            }
+        }
+
+        let _refresh_guard = self.status_refresh_lock.lock().await;
+        if let Some(cache) = self.status_cache.read().await.as_ref() {
+            if cache.fetched_at.elapsed() < STATUS_CACHE_TTL {
+                return Ok(cache.status.clone());
+            }
+        }
+
+        let status = self.get_status(auth).await?;
+        let mut guard = self.status_cache.write().await;
+        *guard = Some(StatusCache {
+            status: status.clone(),
+            fetched_at: Instant::now(),
+        });
+        Ok(status)
+    }
+
     pub async fn get_status_anonymous(&self) -> AppResult<PulpStatus> {
         self.get_status(&UpstreamAuth::Anonymous).await
     }
@@ -234,19 +312,47 @@ impl PulpClient {
 
     pub async fn plugins(&self, auth: &UpstreamAuth) -> Vec<PluginSpec> {
         if let Some(cache) = self.plugin_cache.read().await.as_ref() {
-            if cache.fetched_at.elapsed() < Duration::from_secs(60) {
+            let ttl = if cache.openapi_loaded {
+                PLUGIN_CACHE_TTL
+            } else {
+                PLUGIN_CACHE_DEGRADED_TTL
+            };
+            if cache.fetched_at.elapsed() < ttl {
+                return cache.plugins.clone();
+            }
+        }
+
+        let _refresh_guard = self.plugin_refresh_lock.lock().await;
+        if let Some(cache) = self.plugin_cache.read().await.as_ref() {
+            let ttl = if cache.openapi_loaded {
+                PLUGIN_CACHE_TTL
+            } else {
+                PLUGIN_CACHE_DEGRADED_TTL
+            };
+            if cache.fetched_at.elapsed() < ttl {
                 return cache.plugins.clone();
             }
         }
 
         let status = match self.get_status(auth).await {
             Ok(s) => Some(s),
-            Err(_) => self.get_status(&UpstreamAuth::ServiceAccount).await.ok(),
+            Err(_) if !matches!(auth, UpstreamAuth::ServiceAccount) => {
+                self.get_status(&UpstreamAuth::ServiceAccount).await.ok()
+            }
+            Err(_) => None,
         };
 
         let Some(status) = status else {
             return builtin_plugins();
         };
+
+        {
+            let mut status_guard = self.status_cache.write().await;
+            *status_guard = Some(StatusCache {
+                status: status.clone(),
+                fetched_at: Instant::now(),
+            });
+        }
 
         let versions: Vec<(String, String)> = status
             .versions
@@ -260,7 +366,19 @@ impl PulpClient {
 
         let openapi = match self.get_openapi_schema(auth).await {
             Ok(v) => Some(v),
-            Err(_) => self.get_openapi_schema(&UpstreamAuth::Anonymous).await.ok(),
+            Err(AppError::Upstream(401 | 403, _)) if !matches!(auth, UpstreamAuth::Anonymous) => {
+                match self.get_openapi_schema(&UpstreamAuth::Anonymous).await {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Failed to load Pulp OpenAPI schema during plugin discovery; using status versions only");
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "Failed to load Pulp OpenAPI schema during plugin discovery; using status versions only");
+                None
+            }
         };
 
         let discovered = discover_plugins(&versions, openapi.as_ref());
@@ -268,14 +386,27 @@ impl PulpClient {
         *guard = Some(PluginCache {
             plugins: discovered.clone(),
             domains_enabled,
+            openapi_loaded: openapi.is_some(),
             fetched_at: Instant::now(),
         });
         discovered
     }
 
-    pub async fn invalidate_plugin_cache(&self) {
-        let mut guard = self.plugin_cache.write().await;
+    pub async fn invalidate_public_catalog_cache(&self) {
+        let mut guard = self.public_catalog_cache.write().await;
         *guard = None;
+    }
+
+    pub async fn invalidate_plugin_cache(&self) {
+        {
+            let mut guard = self.plugin_cache.write().await;
+            *guard = None;
+        }
+        {
+            let mut guard = self.status_cache.write().await;
+            *guard = None;
+        }
+        self.invalidate_public_catalog_cache().await;
     }
 
     /// Verifies a username/password directly against Pulp's REST API using HTTP Basic Auth.
@@ -519,33 +650,83 @@ impl PulpClient {
         search: Option<&str>,
     ) -> Vec<RepositorySummary> {
         let plugins = self.plugins(auth).await;
-        let mut all = Vec::new();
-        let search_lc = search.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+        self.list_all_repositories_with_plugins(
+            &plugins,
+            domain,
+            auth,
+            filter_plugin,
+            search,
+            PULP_LIST_CONCURRENCY,
+        )
+        .await
+    }
 
-        for spec in plugins.iter().filter(|p| p.installed) {
-            if let Some(fp) = filter_plugin.filter(|s| !s.is_empty() && *s != "all") {
-                if spec.id != fp {
-                    continue;
-                }
-            }
-            for rf in &spec.repo_flavors {
-                let path = format!("{}?limit=200", rf.path);
-                if let Ok(page) = self.get_json::<PaginatedResponse<Value>>(&path, domain, auth).await {
-                    for val in page.results {
-                        let summary = parse_repo_summary(spec, &rf.flavor, &val);
-                        if let Some(ref q) = search_lc {
-                            let desc = summary.description.as_deref().unwrap_or("");
-                            if !summary.name.to_ascii_lowercase().contains(q)
-                                && !desc.to_ascii_lowercase().contains(q)
-                            {
-                                continue;
+    async fn list_all_repositories_with_plugins(
+        &self,
+        plugins: &[PluginSpec],
+        domain: Option<&str>,
+        auth: &UpstreamAuth,
+        filter_plugin: Option<&str>,
+        search: Option<&str>,
+        concurrency: usize,
+    ) -> Vec<RepositorySummary> {
+        let search_lc = search
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let targets: Vec<(PluginSpec, String, String)> = plugins
+            .iter()
+            .filter(|p| p.installed)
+            .filter(|spec| {
+                filter_plugin
+                    .filter(|s| !s.is_empty() && *s != "all")
+                    .is_none_or(|fp| spec.id == fp)
+            })
+            .flat_map(|spec| {
+                spec.repo_flavors.iter().map(move |rf| {
+                    (spec.clone(), rf.flavor.clone(), format!("{}?limit=200", rf.path))
+                })
+            })
+            .collect();
+
+        let client = self.clone();
+        let dom = domain.map(ToString::to_string);
+        let auth_c = auth.clone();
+        let search_c = search_lc.clone();
+
+        let mut all: Vec<RepositorySummary> = stream::iter(targets)
+            .map(move |(spec, flavor, path)| {
+                let client = client.clone();
+                let dom = dom.clone();
+                let auth_c = auth_c.clone();
+                let search_c = search_c.clone();
+                async move {
+                    let mut items = Vec::new();
+                    if let Ok(page) = client
+                        .get_json::<PaginatedResponse<Value>>(&path, dom.as_deref(), &auth_c)
+                        .await
+                    {
+                        for val in page.results {
+                            let summary = parse_repo_summary(&spec, &flavor, &val);
+                            if let Some(ref q) = search_c {
+                                let desc = summary.description.as_deref().unwrap_or("");
+                                if !summary.name.to_ascii_lowercase().contains(q)
+                                    && !desc.to_ascii_lowercase().contains(q)
+                                {
+                                    continue;
+                                }
                             }
+                            items.push(summary);
                         }
-                        all.push(summary);
                     }
+                    items
                 }
-            }
-        }
+            })
+            .buffer_unordered(concurrency.max(1))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
         all.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id).then_with(|| a.name.cmp(&b.name)));
         all
     }
@@ -632,10 +813,30 @@ impl PulpClient {
         public_url: &str,
         docker_host: &str,
     ) -> Vec<RepositorySummary> {
+        let plugins = self.plugins(auth).await;
         let (mut repos, distributions, publications) = tokio::join!(
-            self.list_all_repositories(domain, auth, filter_plugin, search),
-            self.list_all_distributions(domain, auth, filter_plugin),
-            self.list_all_publications(domain, auth, filter_plugin),
+            self.list_all_repositories_with_plugins(
+                &plugins,
+                domain,
+                auth,
+                filter_plugin,
+                search,
+                PULP_ENRICHED_LIST_CONCURRENCY,
+            ),
+            self.list_all_distributions_with_plugins(
+                &plugins,
+                domain,
+                auth,
+                filter_plugin,
+                PULP_ENRICHED_LIST_CONCURRENCY,
+            ),
+            self.list_all_publications_with_plugins(
+                &plugins,
+                domain,
+                auth,
+                filter_plugin,
+                PULP_ENRICHED_LIST_CONCURRENCY,
+            ),
         );
 
         let pub_to_repo: std::collections::HashMap<&str, String> = publications
@@ -690,6 +891,55 @@ impl PulpClient {
         }
     }
 
+    async fn cached_public_repositories(
+        &self,
+        public_url: &str,
+        docker_host: &str,
+    ) -> Vec<RepositorySummary> {
+        let ttl = Duration::from_secs(self.config.public_catalog_cache_ttl_secs);
+        if !ttl.is_zero() {
+            if let Some(cache) = self.public_catalog_cache.read().await.as_ref() {
+                if cache.fetched_at.elapsed() < ttl
+                    && cache.public_url == public_url
+                    && cache.docker_host == docker_host
+                {
+                    return cache.repos.clone();
+                }
+            }
+        }
+
+        let _refresh_guard = self.public_catalog_refresh_lock.lock().await;
+        if !ttl.is_zero() {
+            if let Some(cache) = self.public_catalog_cache.read().await.as_ref() {
+                if cache.fetched_at.elapsed() < ttl
+                    && cache.public_url == public_url
+                    && cache.docker_host == docker_host
+                {
+                    return cache.repos.clone();
+                }
+            }
+        }
+
+        let auth = self.anonymous_browse_auth();
+        let repos: Vec<RepositorySummary> = self
+            .list_repositories_enriched(None, &auth, None, None, public_url, docker_host)
+            .await
+            .into_iter()
+            .filter(|r| r.is_public)
+            .collect();
+
+        if !ttl.is_zero() {
+            let mut guard = self.public_catalog_cache.write().await;
+            *guard = Some(PublicCatalogCache {
+                repos: repos.clone(),
+                public_url: public_url.to_string(),
+                docker_host: docker_host.to_string(),
+                fetched_at: Instant::now(),
+            });
+        }
+        repos
+    }
+
     pub async fn list_public_repositories(
         &self,
         filter_plugin: Option<&str>,
@@ -697,11 +947,34 @@ impl PulpClient {
         public_url: &str,
         docker_host: &str,
     ) -> Vec<RepositorySummary> {
-        let auth = self.anonymous_browse_auth();
-        self.list_repositories_enriched(None, &auth, filter_plugin, search, public_url, docker_host)
+        let fp = filter_plugin
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "all");
+        let search_lc = search
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        self.cached_public_repositories(public_url, docker_host)
             .await
             .into_iter()
-            .filter(|r| r.is_public)
+            .filter(|r| {
+                if let Some(plugin) = fp {
+                    if !r.plugin_id.eq_ignore_ascii_case(plugin)
+                        && !format_name_for_plugin(&r.plugin_id).eq_ignore_ascii_case(plugin)
+                    {
+                        return false;
+                    }
+                }
+                if let Some(ref q) = search_lc {
+                    let desc = r.description.as_deref().unwrap_or("");
+                    if !r.name.to_ascii_lowercase().contains(q)
+                        && !desc.to_ascii_lowercase().contains(q)
+                    {
+                        return false;
+                    }
+                }
+                true
+            })
             .collect()
     }
 
@@ -713,10 +986,10 @@ impl PulpClient {
         public_url: &str,
         docker_host: &str,
     ) -> Option<RepositorySummary> {
-        self.list_public_repositories(Some(plugin_id), None, public_url, docker_host)
+        self.cached_public_repositories(public_url, docker_host)
             .await
             .into_iter()
-            .find(|r| r.flavor == flavor && r.id == id)
+            .find(|r| r.plugin_id == plugin_id && r.flavor == flavor && r.id == id)
     }
 
     pub async fn verify_content_in_repo_version(
@@ -802,6 +1075,18 @@ impl PulpClient {
         let repos = self
             .list_repositories_enriched(domain, auth, None, None, public_url, docker_host)
             .await;
+        self.search_content_with_context(domain, auth, params, &plugins, &repos)
+            .await
+    }
+
+    pub async fn search_content_with_context(
+        &self,
+        domain: Option<&str>,
+        auth: &UpstreamAuth,
+        params: &SearchParams,
+        plugins: &[PluginSpec],
+        repos: &[RepositorySummary],
+    ) -> Vec<SearchResultRow> {
 
         let q_lc = params.q.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
         let format_filter = params
@@ -1044,33 +1329,92 @@ impl PulpClient {
         filter_plugin: Option<&str>,
     ) -> Vec<RemoteSummary> {
         let plugins = self.plugins(auth).await;
-        let mut out = Vec::new();
-        for spec in plugins.iter().filter(|p| p.installed) {
-            if let Some(fp) = filter_plugin.filter(|s| !s.is_empty() && *s != "all") {
-                if spec.id != fp {
-                    continue;
-                }
-            }
-            for flavor in &spec.remote_flavors {
-                let path = format!("remotes/{}/{}/?limit=200", spec.id, flavor);
-                if let Ok(page) = self.get_json::<PaginatedResponse<Value>>(&path, domain, auth).await {
-                    for v in page.results {
-                        let href = v.get("pulp_href").and_then(Value::as_str).unwrap_or("").to_string();
-                        out.push(RemoteSummary {
-                            plugin_id: spec.id.clone(),
-                            plugin_badge: spec.short_badge.clone(),
-                            plugin_color: spec.color.clone(),
-                            flavor: flavor.clone(),
-                            id: id_from_href(&href),
-                            pulp_href: href,
-                            name: str_field(&v, "name"),
-                            url: str_field(&v, "url"),
-                            policy: str_field_or(&v, "policy", "immediate"),
-                        });
+        self.list_all_remotes_with_plugins(
+            &plugins,
+            domain,
+            auth,
+            filter_plugin,
+            PULP_LIST_CONCURRENCY,
+        )
+        .await
+    }
+
+    async fn list_all_remotes_with_plugins(
+        &self,
+        plugins: &[PluginSpec],
+        domain: Option<&str>,
+        auth: &UpstreamAuth,
+        filter_plugin: Option<&str>,
+        concurrency: usize,
+    ) -> Vec<RemoteSummary> {
+        let targets: Vec<(PluginSpec, String, String)> = plugins
+            .iter()
+            .filter(|p| p.installed)
+            .filter(|spec| {
+                filter_plugin
+                    .filter(|s| !s.is_empty() && *s != "all")
+                    .is_none_or(|fp| spec.id == fp)
+            })
+            .flat_map(|spec| {
+                spec.remote_flavors.iter().map(move |flavor| {
+                    (
+                        spec.clone(),
+                        flavor.clone(),
+                        format!("remotes/{}/{}/?limit=200", spec.id, flavor),
+                    )
+                })
+            })
+            .collect();
+
+        let client = self.clone();
+        let dom = domain.map(ToString::to_string);
+        let auth_c = auth.clone();
+        let mut out: Vec<RemoteSummary> = stream::iter(targets)
+            .map(move |(spec, flavor, path)| {
+                let client = client.clone();
+                let dom = dom.clone();
+                let auth_c = auth_c.clone();
+                async move {
+                    let mut items = Vec::new();
+                    if let Ok(page) = client
+                        .get_json::<PaginatedResponse<Value>>(&path, dom.as_deref(), &auth_c)
+                        .await
+                    {
+                        for v in page.results {
+                            let href = v
+                                .get("pulp_href")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            items.push(RemoteSummary {
+                                plugin_id: spec.id.clone(),
+                                plugin_badge: spec.short_badge.clone(),
+                                plugin_color: spec.color.clone(),
+                                flavor: flavor.clone(),
+                                id: id_from_href(&href),
+                                pulp_href: href,
+                                name: str_field(&v, "name"),
+                                url: str_field(&v, "url"),
+                                policy: str_field_or(&v, "policy", "immediate"),
+                            });
+                        }
                     }
+                    items
                 }
-            }
-        }
+            })
+            .buffer_unordered(concurrency.max(1))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        out.sort_by(|a, b| {
+            a.plugin_id
+                .cmp(&b.plugin_id)
+                .then_with(|| a.flavor.cmp(&b.flavor))
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.pulp_href.cmp(&b.pulp_href))
+        });
         out
     }
 
@@ -1081,33 +1425,92 @@ impl PulpClient {
         filter_plugin: Option<&str>,
     ) -> Vec<PublicationSummary> {
         let plugins = self.plugins(auth).await;
-        let mut out = Vec::new();
-        for spec in plugins.iter().filter(|p| p.installed) {
-            if let Some(fp) = filter_plugin.filter(|s| !s.is_empty() && *s != "all") {
-                if spec.id != fp {
-                    continue;
-                }
-            }
-            for flavor in &spec.publication_flavors {
-                let path = format!("publications/{}/{}/?limit=200", spec.id, flavor);
-                if let Ok(page) = self.get_json::<PaginatedResponse<Value>>(&path, domain, auth).await {
-                    for v in page.results {
-                        let href = v.get("pulp_href").and_then(Value::as_str).unwrap_or("").to_string();
-                        out.push(PublicationSummary {
-                            plugin_id: spec.id.clone(),
-                            plugin_badge: spec.short_badge.clone(),
-                            plugin_color: spec.color.clone(),
-                            flavor: flavor.clone(),
-                            id: id_from_href(&href),
-                            pulp_href: href,
-                            repository: str_field(&v, "repository"),
-                            repository_version: str_field(&v, "repository_version"),
-                            pulp_created: str_field(&v, "pulp_created"),
-                        });
+        self.list_all_publications_with_plugins(
+            &plugins,
+            domain,
+            auth,
+            filter_plugin,
+            PULP_LIST_CONCURRENCY,
+        )
+        .await
+    }
+
+    async fn list_all_publications_with_plugins(
+        &self,
+        plugins: &[PluginSpec],
+        domain: Option<&str>,
+        auth: &UpstreamAuth,
+        filter_plugin: Option<&str>,
+        concurrency: usize,
+    ) -> Vec<PublicationSummary> {
+        let targets: Vec<(PluginSpec, String, String)> = plugins
+            .iter()
+            .filter(|p| p.installed)
+            .filter(|spec| {
+                filter_plugin
+                    .filter(|s| !s.is_empty() && *s != "all")
+                    .is_none_or(|fp| spec.id == fp)
+            })
+            .flat_map(|spec| {
+                spec.publication_flavors.iter().map(move |flavor| {
+                    (
+                        spec.clone(),
+                        flavor.clone(),
+                        format!("publications/{}/{}/?limit=200", spec.id, flavor),
+                    )
+                })
+            })
+            .collect();
+
+        let client = self.clone();
+        let dom = domain.map(ToString::to_string);
+        let auth_c = auth.clone();
+        let mut out: Vec<PublicationSummary> = stream::iter(targets)
+            .map(move |(spec, flavor, path)| {
+                let client = client.clone();
+                let dom = dom.clone();
+                let auth_c = auth_c.clone();
+                async move {
+                    let mut items = Vec::new();
+                    if let Ok(page) = client
+                        .get_json::<PaginatedResponse<Value>>(&path, dom.as_deref(), &auth_c)
+                        .await
+                    {
+                        for v in page.results {
+                            let href = v
+                                .get("pulp_href")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            items.push(PublicationSummary {
+                                plugin_id: spec.id.clone(),
+                                plugin_badge: spec.short_badge.clone(),
+                                plugin_color: spec.color.clone(),
+                                flavor: flavor.clone(),
+                                id: id_from_href(&href),
+                                pulp_href: href,
+                                repository: str_field(&v, "repository"),
+                                repository_version: str_field(&v, "repository_version"),
+                                pulp_created: str_field(&v, "pulp_created"),
+                            });
+                        }
                     }
+                    items
                 }
-            }
-        }
+            })
+            .buffer_unordered(concurrency.max(1))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        out.sort_by(|a, b| {
+            a.plugin_id
+                .cmp(&b.plugin_id)
+                .then_with(|| a.flavor.cmp(&b.flavor))
+                .then_with(|| a.pulp_created.cmp(&b.pulp_created))
+                .then_with(|| a.pulp_href.cmp(&b.pulp_href))
+        });
         out
     }
 
@@ -1118,43 +1521,108 @@ impl PulpClient {
         filter_plugin: Option<&str>,
     ) -> Vec<DistributionSummary> {
         let plugins = self.plugins(auth).await;
-        let mut out = Vec::new();
-        for spec in plugins.iter().filter(|p| p.installed) {
-            if let Some(fp) = filter_plugin.filter(|s| !s.is_empty() && *s != "all") {
-                if spec.id != fp {
-                    continue;
-                }
-            }
-            for flavor in &spec.distribution_flavors {
-                let path = format!("distributions/{}/{}/?limit=200", spec.id, flavor);
-                if let Ok(page) = self.get_json::<PaginatedResponse<Value>>(&path, domain, auth).await {
-                    for v in page.results {
-                        let href = v.get("pulp_href").and_then(Value::as_str).unwrap_or("").to_string();
-                        let target = v
-                            .get("repository")
-                            .and_then(Value::as_str)
-                            .or_else(|| v.get("publication").and_then(Value::as_str))
-                            .unwrap_or("")
-                            .to_string();
-                        out.push(DistributionSummary {
-                            plugin_id: spec.id.clone(),
-                            plugin_badge: spec.short_badge.clone(),
-                            plugin_color: spec.color.clone(),
-                            flavor: flavor.clone(),
-                            id: id_from_href(&href),
-                            pulp_href: href,
-                            name: str_field(&v, "name"),
-                            base_path: str_field(&v, "base_path"),
-                            base_url: str_field(&v, "base_url"),
-                            target,
-                            is_private: v.get("private").and_then(Value::as_bool).unwrap_or(false),
-                            is_hidden: v.get("hidden").and_then(Value::as_bool).unwrap_or(false),
-                            content_guard: str_field(&v, "content_guard"),
-                        });
+        self.list_all_distributions_with_plugins(
+            &plugins,
+            domain,
+            auth,
+            filter_plugin,
+            PULP_LIST_CONCURRENCY,
+        )
+        .await
+    }
+
+    async fn list_all_distributions_with_plugins(
+        &self,
+        plugins: &[PluginSpec],
+        domain: Option<&str>,
+        auth: &UpstreamAuth,
+        filter_plugin: Option<&str>,
+        concurrency: usize,
+    ) -> Vec<DistributionSummary> {
+        let targets: Vec<(PluginSpec, String, String)> = plugins
+            .iter()
+            .filter(|p| p.installed)
+            .filter(|spec| {
+                filter_plugin
+                    .filter(|s| !s.is_empty() && *s != "all")
+                    .is_none_or(|fp| spec.id == fp)
+            })
+            .flat_map(|spec| {
+                spec.distribution_flavors.iter().map(move |flavor| {
+                    (
+                        spec.clone(),
+                        flavor.clone(),
+                        format!("distributions/{}/{}/?limit=200", spec.id, flavor),
+                    )
+                })
+            })
+            .collect();
+
+        let client = self.clone();
+        let dom = domain.map(ToString::to_string);
+        let auth_c = auth.clone();
+        let mut out: Vec<DistributionSummary> = stream::iter(targets)
+            .map(move |(spec, flavor, path)| {
+                let client = client.clone();
+                let dom = dom.clone();
+                let auth_c = auth_c.clone();
+                async move {
+                    let mut items = Vec::new();
+                    if let Ok(page) = client
+                        .get_json::<PaginatedResponse<Value>>(&path, dom.as_deref(), &auth_c)
+                        .await
+                    {
+                        for v in page.results {
+                            let href = v
+                                .get("pulp_href")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let target = v
+                                .get("repository")
+                                .and_then(Value::as_str)
+                                .or_else(|| v.get("publication").and_then(Value::as_str))
+                                .unwrap_or("")
+                                .to_string();
+                            items.push(DistributionSummary {
+                                plugin_id: spec.id.clone(),
+                                plugin_badge: spec.short_badge.clone(),
+                                plugin_color: spec.color.clone(),
+                                flavor: flavor.clone(),
+                                id: id_from_href(&href),
+                                pulp_href: href,
+                                name: str_field(&v, "name"),
+                                base_path: str_field(&v, "base_path"),
+                                base_url: str_field(&v, "base_url"),
+                                target,
+                                is_private: v
+                                    .get("private")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                                is_hidden: v
+                                    .get("hidden")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                                content_guard: str_field(&v, "content_guard"),
+                            });
+                        }
                     }
+                    items
                 }
-            }
-        }
+            })
+            .buffer_unordered(concurrency.max(1))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        out.sort_by(|a, b| {
+            a.plugin_id
+                .cmp(&b.plugin_id)
+                .then_with(|| a.flavor.cmp(&b.flavor))
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.pulp_href.cmp(&b.pulp_href))
+        });
         out
     }
 

@@ -98,6 +98,7 @@ pub struct Config {
     pub pulp_admin_password: Option<String>,
     pub pulp_default_domain: String,
     pub pulp_domains_enabled: Option<bool>,
+    pub public_catalog_cache_ttl_secs: u64,
 
     // Sessions & auth
     pub session_secret: String,
@@ -160,6 +161,10 @@ impl fmt::Debug for Config {
                 &self.pulp_admin_password.as_ref().map(|_| "[REDACTED]"),
             )
             .field("pulp_default_domain", &self.pulp_default_domain)
+            .field(
+                "public_catalog_cache_ttl_secs",
+                &self.public_catalog_cache_ttl_secs,
+            )
             .field("session_secret", &"[REDACTED]")
             .field("session_ttl_hours", &self.session_ttl_hours)
             .field("cookie_secure", &self.cookie_secure)
@@ -250,6 +255,7 @@ impl Config {
         let pulp_admin_password = env_opt("PULP_ADMIN_PASSWORD");
         let pulp_default_domain = env_or("PULP_DEFAULT_DOMAIN", "default");
         let pulp_domains_enabled = env_opt("PULP_DOMAINS_ENABLED").map(|v| parse_bool(&v));
+        let public_catalog_cache_ttl_secs = env_parse("PULP_PUBLIC_CATALOG_CACHE_TTL_SECONDS", 30u64)?;
 
         let (session_secret, session_secret_generated) = match env_opt("SESSION_SECRET") {
             Some(s) if s.len() >= 16 => (s, false),
@@ -337,6 +343,7 @@ impl Config {
             pulp_admin_password,
             pulp_default_domain,
             pulp_domains_enabled,
+            public_catalog_cache_ttl_secs,
             session_secret,
             session_secret_generated,
             session_ttl_hours,
@@ -408,6 +415,7 @@ impl Config {
             pulp_admin_password: Some("admin-pass".to_string()),
             pulp_default_domain: "default".to_string(),
             pulp_domains_enabled: Some(false),
+            public_catalog_cache_ttl_secs: 30,
             session_secret: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
             session_secret_generated: false,
             session_ttl_hours: 24,

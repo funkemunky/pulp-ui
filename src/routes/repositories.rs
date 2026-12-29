@@ -400,11 +400,13 @@ pub async fn repository_detail(
         }
     }
 
-    let raw_versions = state
-        .pulp
-        .list_repo_versions(&repo_href, &auth)
-        .await
-        .unwrap_or_default();
+    let (raw_versions, available_remotes, all_pubs, all_dists) = tokio::join!(
+        state.pulp.list_repo_versions(&repo_href, &auth),
+        state.pulp.list_all_remotes(domain, &auth, Some(&plugin_id)),
+        state.pulp.list_all_publications(domain, &auth, Some(&plugin_id)),
+        state.pulp.list_all_distributions(domain, &auth, Some(&plugin_id)),
+    );
+    let raw_versions = raw_versions.unwrap_or_default();
     let versions: Vec<RepoVersionRow> = raw_versions
         .iter()
         .map(|v| {
@@ -436,23 +438,11 @@ pub async fn repository_detail(
         })
         .collect();
 
-    let available_remotes = state
-        .pulp
-        .list_all_remotes(domain, &auth, Some(&plugin_id))
-        .await;
-    let all_pubs = state
-        .pulp
-        .list_all_publications(domain, &auth, Some(&plugin_id))
-        .await;
     let publications: Vec<PublicationSummary> = all_pubs
         .into_iter()
         .filter(|p| p.repository == repo_href || p.repository.is_empty())
         .collect();
 
-    let all_dists = state
-        .pulp
-        .list_all_distributions(domain, &auth, Some(&plugin_id))
-        .await;
     let distributions: Vec<DistributionSummary> = all_dists
         .into_iter()
         .filter(|d| {

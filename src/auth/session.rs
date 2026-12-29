@@ -330,12 +330,6 @@ pub async fn trusted_proxy_auth_middleware(
     mut req: Request,
     next: Next,
 ) -> Response {
-    state.security.maybe_refresh(&state.store).await;
-    let sec = state.security.current();
-    if !sec.auth_trust_proxy_headers {
-        return next.run(req).await;
-    }
-
     let path = req.uri().path();
     let skip = path.starts_with("/healthz")
         || path.starts_with("/readyz")
@@ -349,6 +343,12 @@ pub async fn trusted_proxy_auth_middleware(
         || path.starts_with("/logout")
         || path.starts_with("/auth/oidc/");
     if skip {
+        return next.run(req).await;
+    }
+
+    state.security.maybe_refresh(&state.store).await;
+    let sec = state.security.current();
+    if !sec.auth_trust_proxy_headers {
         return next.run(req).await;
     }
 

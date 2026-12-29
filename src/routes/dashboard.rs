@@ -151,7 +151,26 @@ async fn render_authenticated_dashboard(state: AppState, user: AuthenticatedUser
     let auth = user.upstream_auth();
     let domain = user.domain_opt();
 
-    let status = state.pulp.get_status(&auth).await.ok();
+    let (
+        status_res,
+        all_plugins,
+        repos,
+        artifacts_res,
+        users_res,
+        api_keys_res,
+        tasks_res,
+        audits_res,
+    ) = tokio::join!(
+        state.pulp.get_status_cached(&auth),
+        state.pulp.plugins(&auth),
+        state.pulp.list_all_repositories(domain, &auth, None, None),
+        state.pulp.list_artifacts(domain, &auth, None),
+        state.pulp.list_users(&auth, None),
+        state.store.list_api_keys_for_user(&user.pulp_username),
+        state.pulp.list_tasks(domain, None, 8, &auth),
+        state.store.list_recent_audits(10),
+    );
+    let status = status_res.ok();
     let worker_count = status.as_ref().map(|s| s.online_workers.len()).unwrap_or(0);
     let content_app_count = status
         .as_ref()
@@ -171,8 +190,6 @@ async fn render_authenticated_dashboard(state: AppState, user: AuthenticatedUser
         .and_then(|s| s.redis_connection.as_ref())
         .map(|r| r.connected)
         .unwrap_or(false);
-    let all_plugins = state.pulp.plugins(&auth).await;
-    let repos = state.pulp.list_all_repositories(domain, &auth, None, None).await;
     let repo_total = repos.len();
 
     let plugin_cards: Vec<PluginCard> = all_plugins
@@ -183,32 +200,13 @@ async fn render_authenticated_dashboard(state: AppState, user: AuthenticatedUser
         })
         .collect();
 
-    let artifact_total = state
-        .pulp
-        .list_artifacts(domain, &auth, None)
-        .await
-        .map(|p| p.count)
-        .unwrap_or(0);
-    let user_total = state
-        .pulp
-        .list_users(&auth, None)
-        .await
-        .map(|p| p.count)
-        .unwrap_or(0);
-    let api_key_total = state
-        .store
-        .list_api_keys_for_user(&user.pulp_username)
-        .await
+    let artifact_total = artifacts_res.map(|p| p.count).unwrap_or(0);
+    let user_total = users_res.map(|p| p.count).unwrap_or(0);
+    let api_key_total = api_keys_res
         .map(|v| v.iter().filter(|k| k.is_active()).count())
         .unwrap_or(0);
-
-    let recent_tasks = state
-        .pulp
-        .list_tasks(domain, None, 8, &auth)
-        .await
-        .map(|p| p.results)
-        .unwrap_or_default();
-    let recent_audits = state.store.list_recent_audits(10).await.unwrap_or_default();
+    let recent_tasks = tasks_res.map(|p| p.results).unwrap_or_default();
+    let recent_audits = audits_res.unwrap_or_default();
 
     let sec = state.security.current();
     let tmpl = DashboardTemplate {

@@ -220,12 +220,13 @@ pub async fn list_publications(
     let auth = user.upstream_auth();
     let domain = user.domain_opt();
     let selected_plugin = q.plugin.clone().unwrap_or_else(|| "all".to_string());
-    let plugins = state.pulp.plugins(&auth).await;
-    let publications = state
-        .pulp
-        .list_all_publications(domain, &auth, Some(&selected_plugin))
-        .await;
-    let repos = state.pulp.list_all_repositories(domain, &auth, None, None).await;
+    let (plugins, publications, repos) = tokio::join!(
+        state.pulp.plugins(&auth),
+        state
+            .pulp
+            .list_all_publications(domain, &auth, Some(&selected_plugin)),
+        state.pulp.list_all_repositories(domain, &auth, None, None),
+    );
     HtmlTemplate(PublicationsTemplate {
         nav,
         publications,
@@ -282,13 +283,14 @@ pub async fn list_distributions(
     let auth = user.upstream_auth();
     let domain = user.domain_opt();
     let selected_plugin = q.plugin.clone().unwrap_or_else(|| "all".to_string());
-    let plugins = state.pulp.plugins(&auth).await;
-    let distributions = state
-        .pulp
-        .list_all_distributions(domain, &auth, Some(&selected_plugin))
-        .await;
-    let repos = state.pulp.list_all_repositories(domain, &auth, None, None).await;
-    let publications = state.pulp.list_all_publications(domain, &auth, None).await;
+    let (plugins, distributions, repos, publications) = tokio::join!(
+        state.pulp.plugins(&auth),
+        state
+            .pulp
+            .list_all_distributions(domain, &auth, Some(&selected_plugin)),
+        state.pulp.list_all_repositories(domain, &auth, None, None),
+        state.pulp.list_all_publications(domain, &auth, None),
+    );
     HtmlTemplate(DistributionsTemplate {
         nav,
         distributions,

@@ -59,6 +59,11 @@ struct MockPulpState {
     seen_proxy_secrets: Vec<String>,
     chunked_upload_count: usize,
     modify_repo_calls: Vec<Vec<String>>,
+    status_calls: usize,
+    openapi_calls: usize,
+    repo_list_calls: usize,
+    dist_list_calls: usize,
+    fail_openapi_500: bool,
 }
 
 async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
@@ -238,6 +243,7 @@ fn record_headers(st: &mut MockPulpState, headers: &HeaderMap) {
 
 async fn mock_status(State(s): State<Arc<Mutex<MockPulpState>>>, headers: HeaderMap) -> Json<Value> {
     let mut st = s.lock().unwrap();
+    st.status_calls += 1;
     record_headers(&mut st, &headers);
     Json(json!({
         "versions": [
@@ -259,13 +265,26 @@ async fn mock_status(State(s): State<Arc<Mutex<MockPulpState>>>, headers: Header
     }))
 }
 
-async fn mock_openapi() -> Json<Value> {
+async fn mock_openapi(State(s): State<Arc<Mutex<MockPulpState>>>) -> Response {
+    let fail = {
+        let mut st = s.lock().unwrap();
+        st.openapi_calls += 1;
+        st.fail_openapi_500
+    };
+    if fail {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "detail": "AutoSchema.get_operation() error" })),
+        )
+            .into_response();
+    }
     Json(json!({
         "paths": {
             "/pulp/api/v3/repositories/custompkg/custom/": {},
             "/pulp/api/v3/content/custompkg/items/": {}
         }
     }))
+    .into_response()
 }
 
 async fn mock_empty_page() -> Json<Value> {
@@ -504,6 +523,7 @@ async fn mock_list_repos(
     headers: HeaderMap,
 ) -> Json<Value> {
     let mut st = s.lock().unwrap();
+    st.repo_list_calls += 1;
     record_headers(&mut st, &headers);
     let prefix = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/");
     let results: Vec<Value> = st
@@ -625,7 +645,8 @@ async fn mock_list_distributions(
     State(s): State<Arc<Mutex<MockPulpState>>>,
     Path((plugin, flavor)): Path<(String, String)>,
 ) -> Json<Value> {
-    let st = s.lock().unwrap();
+    let mut st = s.lock().unwrap();
+    st.dist_list_calls += 1;
     let prefix = format!("/pulp/api/v3/distributions/{plugin}/{flavor}/");
     let results: Vec<Value> = st
         .distributions
@@ -3004,4 +3025,92 @@ async fn test_ui_accessibility_and_hig_compliance() {
     assert!(css.contains("pointer: coarse"));
     assert!(css.contains("color-scheme: light"));
     assert!(css.contains("color-scheme: dark"));
+}
+
+#[tokio::test]
+async fn test_plugin_discovery_singleflight_and_public_catalog_cache() {
+    let (pulp_url, pulp_state) = start_mock_pulp().await;
+    pulp_state.lock().unwrap().fail_openapi_500 = true;
+
+    let mut cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    cfg.auth_allow_anonymous_browse = true;
+    let (app, state) = build_test_app(cfg).await;
+
+    // 1. Concurrent cold anonymous GET / requests coalesce plugin discovery and do not retry OpenAPI 500s.
+    let (r1, r2, r3) = tokio::join!(
+        app.clone().oneshot(Request::get("/").body(Body::empty()).unwrap()),
+        app.clone().oneshot(Request::get("/").body(Body::empty()).unwrap()),
+        app.clone().oneshot(Request::get("/").body(Body::empty()).unwrap()),
+    );
+    for resp in [r1, r2, r3] {
+        let resp = resp.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        assert!(html.contains("maven-releases"));
+    }
+
+    let (openapi_after_cold, repo_calls_after_cold, dist_calls_after_cold) = {
+        let st = pulp_state.lock().unwrap();
+        (st.openapi_calls, st.repo_list_calls, st.dist_list_calls)
+    };
+    assert_eq!(
+        openapi_after_cold, 1,
+        "Cold concurrent requests must trigger exactly one OpenAPI discovery call and not retry on HTTP 500"
+    );
+    assert!(repo_calls_after_cold > 0);
+    assert!(dist_calls_after_cold > 0);
+
+    // 2. Subsequent public catalog reads & browse hit the in-memory public catalog cache.
+    for path in ["/", "/?format=maven&q=maven", "/browse/maven/maven/mvn-1"] {
+        let resp = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "Expected 200 for {path}");
+    }
+    let (openapi_after_warm, repo_calls_after_warm, dist_calls_after_warm) = {
+        let st = pulp_state.lock().unwrap();
+        (st.openapi_calls, st.repo_list_calls, st.dist_list_calls)
+    };
+    assert_eq!(openapi_after_warm, openapi_after_cold);
+    assert_eq!(repo_calls_after_warm, repo_calls_after_cold);
+    assert_eq!(dist_calls_after_warm, dist_calls_after_cold);
+
+    // 3. Creating a new public repo + distribution invalidates the public catalog cache immediately.
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+    let create_body = serde_urlencoded::to_string([
+        ("_csrf", csrf.as_str()),
+        ("plugin_flavor", "maven::maven"),
+        ("name", "maven-snapshots"),
+        ("description", "Fresh snapshots repo"),
+        ("distribution_base_path", "maven-snapshots"),
+    ])
+    .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/repositories/new")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(create_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    let resp = app
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(
+        html.contains("maven-snapshots"),
+        "Newly created public repository must appear after cache invalidation"
+    );
+    assert!(pulp_state.lock().unwrap().repo_list_calls > repo_calls_after_warm);
 }

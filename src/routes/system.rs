@@ -290,7 +290,14 @@ async fn render_system(
     let auth = user.upstream_auth();
     let domain = user.domain_opt();
 
-    let status = state.pulp.get_status(&auth).await.ok();
+    let (status_res, domains_res, guards_res, signing_res, audits_res) = tokio::join!(
+        state.pulp.get_status_cached(&auth),
+        state.pulp.list_domains(&auth),
+        state.pulp.list_content_guards(domain, &auth),
+        state.pulp.list_signing_services(domain, &auth),
+        state.store.list_recent_audits(50),
+    );
+    let status = status_res.ok();
     let worker_count = status.as_ref().map(|s| s.online_workers.len()).unwrap_or(0);
     let content_app_count = status
         .as_ref()
@@ -311,10 +318,7 @@ async fn render_system(
         .map(|s| s.storage_used_human())
         .unwrap_or_else(|| "—".to_string());
     let versions = status.map(|s| s.versions).unwrap_or_default();
-    let domains = state
-        .pulp
-        .list_domains(&auth)
-        .await
+    let domains = domains_res
         .unwrap_or_default()
         .into_iter()
         .map(|d| SimpleRow {
@@ -324,10 +328,7 @@ async fn render_system(
         })
         .collect();
 
-    let content_guards = state
-        .pulp
-        .list_content_guards(domain, &auth)
-        .await
+    let content_guards = guards_res
         .unwrap_or_default()
         .into_iter()
         .map(|g| SimpleRow {
@@ -337,10 +338,7 @@ async fn render_system(
         })
         .collect();
 
-    let signing_services = state
-        .pulp
-        .list_signing_services(domain, &auth)
-        .await
+    let signing_services = signing_res
         .unwrap_or_default()
         .into_iter()
         .map(|s| SimpleRow {
@@ -350,7 +348,7 @@ async fn render_system(
         })
         .collect();
 
-    let audits = state.store.list_recent_audits(50).await.unwrap_or_default();
+    let audits = audits_res.unwrap_or_default();
     let sec = state.security.current();
     let oidc_issuer = state.oidc.issuer_url().await.unwrap_or_default();
     let security = SecuritySettingsView::from_effective(

@@ -87,7 +87,11 @@ pub async fn build_nav_context(
     flash: Option<(String, &str)>,
 ) -> NavContext {
     let auth = user.upstream_auth();
-    let status = state.pulp.get_status(&auth).await.ok();
+    let (status_res, plugins) = tokio::join!(
+        state.pulp.get_status_cached(&auth),
+        state.pulp.plugins(&auth),
+    );
+    let status = status_res.ok();
     let pulp_connected = status.is_some();
     let worker_count = status.as_ref().map(|s| s.online_workers.len()).unwrap_or(0);
     let storage_used_human = status
@@ -109,7 +113,6 @@ pub async fn build_nav_context(
         }
     }
 
-    let plugins = state.pulp.plugins(&auth).await;
     let installed_plugins: Vec<PluginSpec> = plugins.into_iter().filter(|p| p.installed).collect();
 
     let (flash_msg, flash_kind) = match flash {
