@@ -102,6 +102,8 @@ struct RepoDetailTemplate {
     repo_name: String,
     repo_description: String,
     repo_remote: String,
+    repo_remote_name: String,
+    repo_remote_url: String,
     repo_autopublish: bool,
     repo_retain_versions: String,
     latest_version_href: String,
@@ -114,6 +116,7 @@ struct RepoDetailTemplate {
     publications: Vec<PublicationSummary>,
     distributions: Vec<DistributionSummary>,
     is_push_repo: bool,
+    supports_sync: bool,
     primary_dist_base_path: String,
     primary_dist_url: String,
     maven_form: MavenUploadFormCtx,
@@ -473,6 +476,15 @@ pub async fn repository_detail(
         .repo_flavor_spec(&flavor)
         .map(|f| f.is_push_repo)
         .unwrap_or(false);
+    let supports_sync = plugin
+        .repo_flavor_spec(&flavor)
+        .map(|f| f.supports_sync)
+        .unwrap_or(!is_push_repo);
+    let (repo_remote_name, repo_remote_url) = available_remotes
+        .iter()
+        .find(|r| r.pulp_href == repo_remote)
+        .map(|r| (r.name.clone(), r.url.clone()))
+        .unwrap_or_default();
     let active_tab = q.tab.unwrap_or_else(|| "content".to_string());
     let maven_form = MavenUploadFormCtx {
         action_url: format!("/repositories/{plugin_id}/{flavor}/{id}/upload"),
@@ -492,6 +504,8 @@ pub async fn repository_detail(
         repo_name,
         repo_description,
         repo_remote,
+        repo_remote_name,
+        repo_remote_url,
         repo_autopublish,
         repo_retain_versions,
         latest_version_href,
@@ -504,6 +518,7 @@ pub async fn repository_detail(
         publications,
         distributions,
         is_push_repo,
+        supports_sync,
         primary_dist_base_path,
         primary_dist_url,
         maven_form,
@@ -520,13 +535,54 @@ pub async fn sync_repository_submit(
 ) -> AppResult<Response> {
     verify_csrf(&user, form._csrf.as_deref(), &headers)?;
     let auth = user.upstream_auth();
+
+    let plugins = state.pulp.plugins(&auth).await;
+    let supports_sync = plugins
+        .iter()
+        .find(|p| p.id == plugin_id)
+        .and_then(|p| p.repo_flavor_spec(&flavor))
+        .map(|f| f.supports_sync)
+        .unwrap_or(true);
+    if !supports_sync {
+        let msg = if plugin_id == "maven" {
+            "Maven repositories do not support manual sync tasks in Pulp; attach a Maven remote to the repository and distribution for on-demand pull-through caching."
+        } else {
+            "This repository type does not support remote sync tasks in Pulp."
+        };
+        return Ok(Redirect::to(&format!(
+            "/repositories/{}/{}/{}?tab=sync&kind=error&msg={}",
+            urlencoding::encode(&plugin_id),
+            urlencoding::encode(&flavor),
+            urlencoding::encode(&id),
+            urlencoding::encode(msg)
+        ))
+        .into_response());
+    }
+
     let repo_href = format!("/pulp/api/v3/repositories/{plugin_id}/{flavor}/{id}/");
     let mirror = form.mirror.as_deref() == Some("on") || form.mirror.as_deref() == Some("true");
 
-    let resp = state
+    let resp = match state
         .pulp
         .sync_repository(&repo_href, form.remote.as_deref(), mirror, &auth)
-        .await?;
+        .await
+    {
+        Ok(val) => val,
+        Err(AppError::Upstream(404, _)) => {
+            let msg = format!(
+                "Pulp does not expose a /sync/ endpoint for {plugin_id}/{flavor} repositories."
+            );
+            return Ok(Redirect::to(&format!(
+                "/repositories/{}/{}/{}?tab=sync&kind=error&msg={}",
+                urlencoding::encode(&plugin_id),
+                urlencoding::encode(&flavor),
+                urlencoding::encode(&id),
+                urlencoding::encode(&msg)
+            ))
+            .into_response());
+        }
+        Err(err) => return Err(err),
+    };
     let task_id = resp.get("task").and_then(Value::as_str).map(id_from_href);
 
     record_audit_bg(&state, &user, "repo:sync", &repo_href, "ok", task_id.clone()).await;

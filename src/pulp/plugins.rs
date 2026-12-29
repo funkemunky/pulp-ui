@@ -220,7 +220,7 @@ pub fn builtin_plugins() -> Vec<PluginSpec> {
                 flavor: "maven".into(),
                 label: "Maven Repository".into(),
                 path: "repositories/maven/maven/".into(),
-                supports_sync: true,
+                supports_sync: false,
                 is_push_repo: false,
             }],
             remote_flavors: vec!["maven".into()],
@@ -465,7 +465,12 @@ pub fn discover_plugins(
     // Dynamically register any extra plugins/endpoints discovered from Pulp's OpenAPI schema.
     if let Some(schema) = openapi_schema {
         if let Some(paths) = schema.get("paths").and_then(Value::as_object) {
+            let mut sync_repo_keys: HashSet<String> = HashSet::new();
             for raw_path in paths.keys() {
+                if let Some(sync_key) = extract_sync_repo_key(raw_path) {
+                    sync_repo_keys.insert(sync_key);
+                }
+
                 let normalized = strip_api_prefix(raw_path);
                 let parts: Vec<&str> = normalized
                     .split('/')
@@ -493,7 +498,7 @@ pub fn discover_plugins(
                                     flavor: flavor.clone(),
                                     label: format!("{} ({})", title_case(&plugin_id), flavor),
                                     path: format!("repositories/{plugin_id}/{flavor}/"),
-                                    supports_sync: true,
+                                    supports_sync: !flavor.contains("push"),
                                     is_push_repo: flavor.contains("push"),
                                 });
                             }
@@ -534,6 +539,19 @@ pub fn discover_plugins(
                     }
                 }
             }
+
+            if !sync_repo_keys.is_empty() {
+                for spec in map.values_mut() {
+                    for rf in &mut spec.repo_flavors {
+                        let key = format!(
+                            "{}_{}",
+                            spec.id.to_ascii_lowercase().replace('-', "_"),
+                            rf.flavor.to_ascii_lowercase().replace('-', "_")
+                        );
+                        rf.supports_sync = sync_repo_keys.contains(&key);
+                    }
+                }
+            }
         }
     }
 
@@ -549,6 +567,31 @@ pub fn discover_plugins(
             .then_with(|| a.display_name.cmp(&b.display_name))
     });
     list
+}
+
+fn extract_sync_repo_key(raw_path: &str) -> Option<String> {
+    let trimmed = raw_path.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix("_repository_href}sync/"))
+    {
+        if !inner.is_empty() {
+            return Some(inner.to_ascii_lowercase().replace('-', "_"));
+        }
+    }
+    let normalized = strip_api_prefix(trimmed);
+    let parts: Vec<&str> = normalized
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() == 5 && parts[0] == "repositories" && parts[4] == "sync" {
+        return Some(format!(
+            "{}_{}",
+            parts[1].to_ascii_lowercase().replace('-', "_"),
+            parts[2].to_ascii_lowercase().replace('-', "_")
+        ));
+    }
+    None
 }
 
 fn strip_api_prefix(path: &str) -> &str {

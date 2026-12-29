@@ -2146,7 +2146,47 @@ pub fn extract_pulp_error(body: &str) -> String {
         }
         return serde_json::to_string(&val).unwrap_or_else(|_| truncate(body, 300));
     }
-    truncate(body, 300)
+    let trimmed = body.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("<!doctype html") || lower.starts_with("<html") {
+        let slice = if let Some(idx) = lower.find("<body") {
+            &trimmed[idx..]
+        } else {
+            trimmed
+        };
+        let mut out = String::with_capacity(slice.len().min(300));
+        let mut in_tag = false;
+        let mut last_was_space = true;
+        for ch in slice.chars() {
+            match ch {
+                '<' => {
+                    in_tag = true;
+                    if !last_was_space {
+                        out.push(' ');
+                        last_was_space = true;
+                    }
+                }
+                '>' => in_tag = false,
+                c if !in_tag => {
+                    if c.is_whitespace() {
+                        if !last_was_space {
+                            out.push(' ');
+                            last_was_space = true;
+                        }
+                    } else {
+                        out.push(c);
+                        last_was_space = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let cleaned = out.trim();
+        if !cleaned.is_empty() {
+            return truncate(cleaned, 300);
+        }
+    }
+    truncate(trimmed, 300)
 }
 
 fn truncate(s: &str, max: usize) -> String {

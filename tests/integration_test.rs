@@ -3114,3 +3114,71 @@ async fn test_plugin_discovery_singleflight_and_public_catalog_cache() {
     );
     assert!(pulp_state.lock().unwrap().repo_list_calls > repo_calls_after_warm);
 }
+
+#[tokio::test]
+async fn test_maven_sync_tab_pull_through_and_sync_guard() {
+    // 1. Plugin discovery marks maven as non-syncable (both built-in and OpenAPI-verified).
+    let versions = vec![
+        ("maven".to_string(), "0.41.0".to_string()),
+        ("deb".to_string(), "3.11.1".to_string()),
+    ];
+    let openapi = json!({
+        "paths": {
+            "/pulp/api/v3/repositories/maven/maven/": {},
+            "/pulp/api/v3/repositories/deb/apt/": {},
+            "{deb_apt_repository_href}sync/": {}
+        }
+    });
+    let discovered = discover_plugins(&versions, Some(&openapi));
+    let maven = discovered.iter().find(|p| p.id == "maven").unwrap();
+    assert!(!maven.primary_repo_flavor().unwrap().supports_sync);
+    let deb = discovered.iter().find(|p| p.id == "deb").unwrap();
+    assert!(deb.primary_repo_flavor().unwrap().supports_sync);
+
+    // 2. HTML error bodies from Pulp are stripped to readable plain text.
+    let html_404 = "<!doctype html><html lang=\"en\"><head><title>Not Found</title></head><body><h1>Not Found</h1><p>The requested resource was not found on this server.</p></body></html>";
+    let extracted = pulp_ui::pulp::client::extract_pulp_error(html_404);
+    assert!(extracted.contains("Not Found"));
+    assert!(extracted.contains("The requested resource was not found"));
+    assert!(!extracted.contains("<html"));
+
+    // 3. Maven sync tab shows pull-through cache guidance instead of a broken sync button,
+    //    and POST /sync redirects cleanly with an explanatory error flash instead of 404.
+    let (pulp_url, _pulp_state) = start_mock_pulp().await;
+    let cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    let (app, state) = build_test_app(cfg).await;
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::get("/repositories/maven/maven/mvn-1?tab=sync")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("On-demand pull-through cache"));
+    assert!(!html.contains("Trigger Sync Task"));
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/repositories/maven/maven/mvn-1/sync")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("_csrf={}", urlencoding::encode(&csrf))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let loc = resp.headers().get(LOCATION).unwrap().to_str().unwrap();
+    assert!(loc.contains("tab=sync"));
+    assert!(loc.contains("kind=error"));
+    assert!(loc.contains("pull-through"));
+}

@@ -245,10 +245,50 @@ docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
 
 {% if active_tab == "sync" %}
 <div class="card">
-  <div class="card-header"><h2>Sync from Remote</h2></div>
+  <div class="card-header"><h2>{% if supports_sync %}Sync from Remote{% else %}Remote &amp; Pull-Through Caching{% endif %}</h2></div>
   <div class="card-body">
     {% if is_push_repo %}
     <div class="alert alert-info">Push repositories receive images directly from container clients and do not support remote syncing.</div>
+    {% else if !supports_sync %}
+      {% if plugin.is_maven() %}
+      <div class="alert alert-info">
+        <strong>On-demand pull-through cache:</strong> Pulp's Maven plugin (<span class="mono">pulp_maven</span>) does not support manual full-repository sync tasks. Instead, attach a Maven remote to this repository and its distribution so artifacts are fetched and cached automatically whenever Maven or Gradle clients request them.
+      </div>
+      {% else %}
+      <div class="alert alert-info">
+        This repository type (<span class="mono">{{ plugin.id }}/{{ flavor }}</span>) does not expose a remote sync action in Pulp.
+      </div>
+      {% endif %}
+
+      <div style="margin-top:14px; max-width:680px;">
+        <table class="nx-kv-table">
+          <tr>
+            <th>Attached Remote</th>
+            <td>
+              {% if !repo_remote_name.is_empty() %}
+                <strong>{{ repo_remote_name }}</strong>
+                <div class="mono xs muted">{{ repo_remote_url }}</div>
+              {% else if !repo_remote.is_empty() %}
+                <span class="mono xs">{{ repo_remote }}</span>
+              {% else %}
+                <span class="muted">None (hosted repository)</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% if !primary_dist_url.is_empty() %}
+          <tr>
+            <th>Distribution URL</th>
+            <td class="mono xs">{{ primary_dist_url }}</td>
+          </tr>
+          {% endif %}
+        </table>
+      </div>
+
+      <div style="margin-top:16px; display:flex; gap:8px; flex-wrap:wrap;">
+        <a href="?tab=settings" class="btn btn-primary btn-sm">Configure Remote in Settings</a>
+        <a href="?tab=publish" class="btn btn-secondary btn-sm">View Distributions</a>
+        <a href="/remotes?plugin={{ plugin.id }}" class="btn btn-secondary btn-sm">Manage Remotes</a>
+      </div>
     {% else %}
     <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/sync" style="max-width:560px;">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
