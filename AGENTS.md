@@ -155,10 +155,9 @@ Repository layout:
   - Improved `extract_pulp_error` in `src/pulp/client.rs` to strip Django HTML error pages into clean plain text, and added `test_maven_sync_tab_pull_through_and_sync_guard` in `tests/integration_test.rs`.
 - **Background Cache Warmer & Enriched Repository Caching**
   - Added `PULP_CACHE_WARM_ENABLED` (default `true`) and `PULP_CACHE_WARM_INTERVAL_SECONDS` (default `120s`) in `src/config.rs`.
-  - Added `src/pulp/warmer.rs` (`CacheWarmer`) with periodic background refresh of all Pulp caches (plugins, status, public catalog, and enriched repos) so page loads are always hot.
-  - Added enriched repository cache in `PulpClient` (`cached_enriched_repos`) with singleflight refresh and automatic invalidation on all repository/distribution/publication mutations.
-  - Updated authenticated dashboard, browse, search, and repositories routes to use `cached_enriched_repos` instead of live `list_repositories_enriched` fetches.
-  - Updated `POST /system/plugins/refresh` to invalidate and re-warm the enriched cache.
+  - Added `src/pulp/warmer.rs` to refresh plugin metadata, status, the public catalog, and recently used repository snapshots in the background. Repository refreshes start before the catalog TTL expires.
+  - Authenticated dashboard, browse, search, and repository list pages reuse repository, distribution, and publication metadata scoped to the upstream identity and Pulp domain. Basic credential requests fetch directly so passwords stay out of the cache and the background task.
+  - Repository, distribution, publication, and plugin-cache changes invalidate repository snapshots. Repository content and detail requests continue to use the caller's upstream credentials.
 
 ### Latest Verification Results
 - `cargo clippy --all-targets -- -D warnings`: passed (0 warnings, 0 errors).

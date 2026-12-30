@@ -64,6 +64,7 @@ struct MockPulpState {
     repo_list_calls: usize,
     dist_list_calls: usize,
     fail_openapi_500: bool,
+    restrict_maven_list: bool,
 }
 
 async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
@@ -526,6 +527,13 @@ async fn mock_list_repos(
     st.repo_list_calls += 1;
     record_headers(&mut st, &headers);
     let prefix = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/");
+    if st.restrict_maven_list
+        && plugin == "maven"
+        && headers.get("x-remote-user").and_then(|value| value.to_str().ok()) != Some("admin")
+        && !headers.contains_key(AUTHORIZATION)
+    {
+        return Json(json!({"count": 0, "results": []}));
+    }
     let results: Vec<Value> = st
         .repos
         .iter()
@@ -3113,6 +3121,46 @@ async fn test_plugin_discovery_singleflight_and_public_catalog_cache() {
         "Newly created public repository must appear after cache invalidation"
     );
     assert!(pulp_state.lock().unwrap().repo_list_calls > repo_calls_after_warm);
+}
+
+#[tokio::test]
+async fn test_enriched_repo_cache_respects_user_and_domain() {
+    use pulp_ui::pulp::UpstreamAuth;
+
+    let (pulp_url, mock) = start_mock_pulp().await;
+    mock.lock().unwrap().restrict_maven_list = true;
+    let public_url = "http://pulp-ui.test:8080";
+    let mut cfg = Config::test_default(pulp_url, public_url.into());
+    cfg.pulp_domains_enabled = Some(true);
+    let (_, state) = build_test_app(cfg).await;
+    let admin = UpstreamAuth::UserContext {
+        username: "admin".into(),
+        basic_password: None,
+    };
+    let viewer = UpstreamAuth::UserContext {
+        username: "viewer".into(),
+        basic_password: None,
+    };
+    let basic = UpstreamAuth::UserContext {
+        username: "viewer".into(),
+        basic_password: Some("test-password".into()),
+    };
+
+    for (domain, auth, sees_maven) in [
+        (None, &admin, true),
+        (None, &viewer, false),
+        (Some("other"), &admin, false),
+        (None, &basic, true),
+        (None, &viewer, false),
+    ] {
+        let repos = state.pulp.cached_enriched_repos(domain, auth, public_url, "reg").await;
+        assert_eq!(repos.iter().any(|r| r.name == "maven-releases"), sees_maven);
+    }
+    let calls = mock.lock().unwrap().repo_list_calls;
+    state.pulp.cached_enriched_repos(None, &admin, public_url, "reg").await;
+    assert_eq!(mock.lock().unwrap().repo_list_calls, calls);
+    state.pulp.cached_enriched_repos(None, &basic, public_url, "reg").await;
+    assert!(mock.lock().unwrap().repo_list_calls > calls);
 }
 
 #[tokio::test]

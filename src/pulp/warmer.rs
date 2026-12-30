@@ -4,20 +4,7 @@ use std::time::{Duration, Instant};
 use crate::auth::LiveSecurityConfig;
 use crate::config::Config;
 use crate::pulp::client::PulpClient;
-use crate::pulp::RepositorySummary;
-
-/// Cached enriched repository snapshot for authenticated users.
-/// Populated periodically by the cache warmer and by on-demand singleflight fetches.
-#[derive(Clone)]
-pub struct EnrichedRepoCache {
-    pub repos: Vec<RepositorySummary>,
-    pub public_url: String,
-    pub docker_host: String,
-    pub fetched_at: Instant,
-}
-
-/// Background cache warmer that periodically refreshes all Pulp caches
-/// so page loads never wait on upstream API calls.
+/// Periodically refresh shared Pulp metadata and recently used repository snapshots.
 pub struct CacheWarmer {
     config: Arc<Config>,
     security: LiveSecurityConfig,
@@ -39,19 +26,28 @@ impl CacheWarmer {
 
     /// Periodic background warm loop. Does an immediate warm, then repeats every interval.
     pub async fn run_periodic(self, interval_secs: u64) {
+        let ttl = Duration::from_secs(self.config.public_catalog_cache_ttl_secs);
         let interval = Duration::from_secs(interval_secs);
-        // Do an immediate warm on startup.
-        self.warm_all().await;
-        let mut ticker = tokio::time::interval(interval);
-        ticker.tick().await; // skip first immediate tick
+        let tick = if ttl.is_zero() {
+            interval
+        } else {
+            interval.min(ttl / 4)
+        };
+        let refresh_age = if ttl.is_zero() {
+            tick
+        } else {
+            interval.min(ttl / 2)
+        };
+        let mut ticker = tokio::time::interval(tick);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            self.warm_all().await;
+            self.warm_all(refresh_age).await;
         }
     }
 
     /// Refresh all caches: plugins (which cascades to status), public catalog, and enriched repos.
-    async fn warm_all(&self) {
+    async fn warm_all(&self, refresh_age: Duration) {
         tracing::debug!("Cache warmer: starting refresh cycle");
 
         let started = Instant::now();
@@ -60,15 +56,17 @@ impl CacheWarmer {
         let auth = self.pulp.anonymous_browse_auth();
         let plugins_before = Instant::now();
         let _plugins = self.pulp.plugins(&auth).await;
+        let _status = self.pulp.get_status_cached(&auth).await;
         let plugin_ms = plugins_before.elapsed().as_millis();
 
         // Warm the public catalog (if anonymous browse is enabled).
-        let catalog_ms = if self.security.current().auth_allow_anonymous_browse {
+        let catalog_ms = if self.config.public_catalog_cache_ttl_secs > 0
+            && self.security.current().auth_allow_anonymous_browse {
             let docker_host = self.config.docker_registry_host();
             let started_cat = Instant::now();
             let _catalog = self
                 .pulp
-                .list_public_repositories(None, None, &self.config.public_url, &docker_host)
+                .refresh_public_repositories(&self.config.public_url, &docker_host, refresh_age)
                 .await;
             started_cat.elapsed().as_millis()
         } else {
@@ -76,16 +74,12 @@ impl CacheWarmer {
         };
 
         // Warm the enriched repository cache for authenticated users.
-        let enriched_ms = {
-            let started_enr = Instant::now();
-            let public_url = &self.config.public_url;
-            let docker_host = self.config.docker_registry_host();
-            let _ = self.pulp.cached_enriched_repos(public_url, &docker_host).await;
-            started_enr.elapsed().as_millis()
-        };
+        let started_enriched = Instant::now();
+        self.pulp.warm_enriched_repos(refresh_age).await;
+        let enriched_ms = started_enriched.elapsed().as_millis();
 
         let total_ms = started.elapsed().as_millis();
-        tracing::info!(
+        tracing::debug!(
             total_ms,
             plugin_ms,
             catalog_ms,

@@ -52,8 +52,7 @@ async fn main() -> Result<()> {
         oidc_warmup.warm_up().await;
     });
 
-    // Periodic background cache warmer: keeps plugins, status, public catalog,
-    // and enriched repository lists hot so page loads are always sub-millisecond.
+    // Periodically refresh Pulp metadata outside page requests.
     if config.cache_warm_enabled {
         let interval = config.cache_warm_interval_secs.max(15);
         let warmer = CacheWarmer::new(

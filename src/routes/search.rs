@@ -65,7 +65,7 @@ pub async fn search_page(
     let all_plugins = state.pulp.plugins(&auth).await;
     let repos = state
         .pulp
-        .cached_enriched_repos(&nav.public_url, &nav.docker_host)
+        .cached_enriched_repos(user.domain_opt(), &auth, &nav.public_url, &nav.docker_host)
         .await;
 
     let has_searched = params.has_any_filter();

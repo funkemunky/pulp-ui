@@ -19,4 +19,4 @@ pub use plugins::{builtin_plugins, discover_plugins, id_from_href, maven_relativ
 pub use tree::{build_content_tree, file_badge};
 pub use types::*;
 pub use upload::{upload_artifact_to_repo, upload_maven_component, UploadMetadata, UploadOutcome};
-pub use warmer::{CacheWarmer, EnrichedRepoCache};
+pub use warmer::CacheWarmer;

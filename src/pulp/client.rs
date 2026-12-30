@@ -9,13 +9,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, RwLock};
 
-use crate::auth::LiveSecurityConfig;
-use crate::config::Config;
+use crate::auth::{EffectiveSecuritySettings, LiveSecurityConfig};
+use crate::config::{Config, PulpAuthMode};
 use crate::error::{AppError, AppResult};
 use crate::pulp::auth_strategy::{apply_upstream_auth, UpstreamAuth};
 use crate::pulp::plugins::{builtin_plugins, discover_plugins, id_from_href, PluginSpec};
 use crate::pulp::types::*;
-use crate::pulp::warmer::EnrichedRepoCache;
 
 const PLUGIN_CACHE_TTL: Duration = Duration::from_secs(900);
 const PLUGIN_CACHE_DEGRADED_TTL: Duration = Duration::from_secs(300);
@@ -42,6 +41,32 @@ struct PublicCatalogCache {
     fetched_at: Instant,
 }
 
+const MAX_ENRICHED_SNAPSHOTS: usize = 16;
+const ENRICHED_IDLE_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Clone, PartialEq, Eq)]
+struct EnrichedRepoKey {
+    username: String,
+    domain: Option<String>,
+    public_url: String,
+    docker_host: String,
+}
+
+struct EnrichedRepoCache {
+    key: EnrichedRepoKey,
+    settings: Arc<EffectiveSecuritySettings>,
+    repos: Vec<RepositorySummary>,
+    fetched_at: Instant,
+    last_used: Instant,
+}
+
+fn same_repo_auth(a: &EffectiveSecuritySettings, b: &EffectiveSecuritySettings) -> bool {
+    a.pulp_auth_mode == b.pulp_auth_mode
+        && a.pulp_remote_user_header == b.pulp_remote_user_header
+        && a.pulp_proxy_shared_secret_header == b.pulp_proxy_shared_secret_header
+        && a.pulp_proxy_shared_secret == b.pulp_proxy_shared_secret
+}
+
 #[derive(Clone)]
 pub struct PulpClient {
     config: Arc<Config>,
@@ -53,7 +78,7 @@ pub struct PulpClient {
     status_refresh_lock: Arc<Mutex<()>>,
     public_catalog_cache: Arc<RwLock<Option<PublicCatalogCache>>>,
     public_catalog_refresh_lock: Arc<Mutex<()>>,
-    enriched_cache: Arc<RwLock<Option<EnrichedRepoCache>>>,
+    enriched_cache: Arc<RwLock<Vec<EnrichedRepoCache>>>,
     enriched_refresh_lock: Arc<Mutex<()>>,
 }
 
@@ -80,17 +105,9 @@ impl PulpClient {
             status_refresh_lock: Arc::new(Mutex::new(())),
             public_catalog_cache: Arc::new(RwLock::new(None)),
             public_catalog_refresh_lock: Arc::new(Mutex::new(())),
-            enriched_cache: Arc::new(RwLock::new(None)),
+            enriched_cache: Arc::new(RwLock::new(Vec::new())),
             enriched_refresh_lock: Arc::new(Mutex::new(())),
         })
-    }
-
-    pub fn enriched_cache(&self) -> &Arc<RwLock<Option<EnrichedRepoCache>>> {
-        &self.enriched_cache
-    }
-
-    pub fn enriched_refresh_lock(&self) -> &Arc<Mutex<()>> {
-        &self.enriched_refresh_lock
     }
 
     pub fn http_client(&self) -> &Client {
@@ -410,13 +427,14 @@ impl PulpClient {
     }
 
     pub async fn invalidate_public_catalog_cache(&self) {
+        let _refresh = self.public_catalog_refresh_lock.lock().await;
         let mut guard = self.public_catalog_cache.write().await;
         *guard = None;
     }
 
     pub async fn invalidate_enriched_cache(&self) {
-        let mut guard = self.enriched_cache.write().await;
-        *guard = None;
+        let _refresh = self.enriched_refresh_lock.lock().await;
+        self.enriched_cache.write().await.clear();
     }
 
     pub async fn invalidate_plugin_cache(&self) {
@@ -429,6 +447,7 @@ impl PulpClient {
             *guard = None;
         }
         self.invalidate_public_catalog_cache().await;
+        self.invalidate_enriched_cache().await;
     }
 
     /// Verifies a username/password directly against Pulp's REST API using HTTP Basic Auth.
@@ -919,9 +938,19 @@ impl PulpClient {
         docker_host: &str,
     ) -> Vec<RepositorySummary> {
         let ttl = Duration::from_secs(self.config.public_catalog_cache_ttl_secs);
+        self.refresh_public_repositories(public_url, docker_host, ttl).await
+    }
+
+    pub(super) async fn refresh_public_repositories(
+        &self,
+        public_url: &str,
+        docker_host: &str,
+        refresh_age: Duration,
+    ) -> Vec<RepositorySummary> {
+        let ttl = Duration::from_secs(self.config.public_catalog_cache_ttl_secs);
         if !ttl.is_zero() {
             if let Some(cache) = self.public_catalog_cache.read().await.as_ref() {
-                if cache.fetched_at.elapsed() < ttl
+                if cache.fetched_at.elapsed() < refresh_age
                     && cache.public_url == public_url
                     && cache.docker_host == docker_host
                 {
@@ -933,7 +962,7 @@ impl PulpClient {
         let _refresh_guard = self.public_catalog_refresh_lock.lock().await;
         if !ttl.is_zero() {
             if let Some(cache) = self.public_catalog_cache.read().await.as_ref() {
-                if cache.fetched_at.elapsed() < ttl
+                if cache.fetched_at.elapsed() < refresh_age
                     && cache.public_url == public_url
                     && cache.docker_host == docker_host
                 {
@@ -1014,55 +1043,107 @@ impl PulpClient {
             .find(|r| r.plugin_id == plugin_id && r.flavor == flavor && r.id == id)
     }
 
-    /// Get enriched repositories from the warmer cache (for authenticated users).
-    /// Falls back to a live fetch if the cache is cold or stale.
+    /// Cache repository metadata only for the same upstream identity and domain.
     pub async fn cached_enriched_repos(
         &self,
+        domain: Option<&str>,
+        auth: &UpstreamAuth,
         public_url: &str,
         docker_host: &str,
     ) -> Vec<RepositorySummary> {
         let ttl = Duration::from_secs(self.config.public_catalog_cache_ttl_secs);
-
-        if !ttl.is_zero() {
-            if let Some(cache) = self.enriched_cache.read().await.as_ref() {
-                if cache.fetched_at.elapsed() < ttl
-                    && cache.public_url == public_url
-                    && cache.docker_host == docker_host
-                {
-                    return cache.repos.clone();
+        let settings = self.security.current();
+        let key = match auth {
+            UpstreamAuth::UserContext { username, basic_password: None }
+                if !ttl.is_zero() && matches!(settings.pulp_auth_mode,
+                    PulpAuthMode::Hybrid | PulpAuthMode::RemoteUser | PulpAuthMode::ServiceAccount) =>
+            {
+                EnrichedRepoKey {
+                    username: username.clone(),
+                    domain: domain.map(str::to_owned),
+                    public_url: public_url.to_owned(),
+                    docker_host: docker_host.to_owned(),
                 }
             }
-        }
+            _ => return self.list_repositories_enriched(domain, auth, None, None, public_url, docker_host).await,
+        };
 
-        // Singleflight: grab the refresh lock and check again.
-        let _guard = self.enriched_refresh_lock.lock().await;
-        if !ttl.is_zero() {
-            if let Some(cache) = self.enriched_cache.read().await.as_ref() {
-                if cache.fetched_at.elapsed() < ttl
-                    && cache.public_url == public_url
-                    && cache.docker_host == docker_host
-                {
-                    return cache.repos.clone();
-                }
+        if let Some(repos) = self.fresh_enriched_repos(&key, &settings, ttl).await {
+            return repos;
+        }
+        let _refresh = self.enriched_refresh_lock.lock().await;
+        if let Some(repos) = self.fresh_enriched_repos(&key, &settings, ttl).await {
+            return repos;
+        }
+        let repos = self.list_repositories_enriched(domain, auth, None, None, public_url, docker_host).await;
+        if same_repo_auth(&settings, &self.security.current()) {
+            let mut cache = self.enriched_cache.write().await;
+            cache.retain(|entry| entry.key != key && entry.last_used.elapsed() < ENRICHED_IDLE_TTL);
+            if cache.len() >= MAX_ENRICHED_SNAPSHOTS {
+                cache.sort_by_key(|entry| entry.last_used);
+                cache.remove(0);
             }
-        }
-
-        // Live fetch
-        let auth = self.anonymous_browse_auth();
-        let repos = self
-            .list_repositories_enriched(None, &auth, None, None, public_url, docker_host)
-            .await;
-
-        if !ttl.is_zero() {
-            let mut guard = self.enriched_cache.write().await;
-            *guard = Some(EnrichedRepoCache {
+            let now = Instant::now();
+            cache.push(EnrichedRepoCache {
+                key,
+                settings,
                 repos: repos.clone(),
-                public_url: public_url.to_string(),
-                docker_host: docker_host.to_string(),
-                fetched_at: Instant::now(),
+                fetched_at: now,
+                last_used: now,
             });
         }
         repos
+    }
+
+    async fn fresh_enriched_repos(
+        &self,
+        key: &EnrichedRepoKey,
+        settings: &EffectiveSecuritySettings,
+        ttl: Duration,
+    ) -> Option<Vec<RepositorySummary>> {
+        let mut cache = self.enriched_cache.write().await;
+        let entry = cache.iter_mut().find(|entry| {
+            &entry.key == key
+                && entry.fetched_at.elapsed() < ttl
+                && same_repo_auth(&entry.settings, settings)
+        })?;
+        entry.last_used = Instant::now();
+        Some(entry.repos.clone())
+    }
+
+    pub(super) async fn warm_enriched_repos(&self, refresh_age: Duration) {
+        let settings = self.security.current();
+        let keys = {
+            let mut cache = self.enriched_cache.write().await;
+            cache.retain(|entry| entry.last_used.elapsed() < ENRICHED_IDLE_TTL
+                && same_repo_auth(&entry.settings, &settings));
+            cache.iter().filter(|entry| entry.fetched_at.elapsed() >= refresh_age)
+                .map(|entry| entry.key.clone()).collect::<Vec<_>>()
+        };
+        for key in keys {
+            let Ok(_refresh) = self.enriched_refresh_lock.try_lock() else {
+                return;
+            };
+            if !self.enriched_cache.read().await.iter().any(|entry|
+                entry.key == key && entry.fetched_at.elapsed() >= refresh_age
+                && same_repo_auth(&entry.settings, &settings)
+            ) || !same_repo_auth(&settings, &self.security.current()) {
+                continue;
+            }
+            let auth = UpstreamAuth::UserContext {
+                username: key.username.clone(),
+                basic_password: None,
+            };
+            let repos = self.list_repositories_enriched(
+                key.domain.as_deref(), &auth, None, None, &key.public_url, &key.docker_host,
+            ).await;
+            if same_repo_auth(&settings, &self.security.current()) {
+                if let Some(entry) = self.enriched_cache.write().await.iter_mut().find(|entry| entry.key == key) {
+                    entry.repos = repos;
+                    entry.fetched_at = Instant::now();
+                }
+            }
+        }
     }
 
     pub async fn verify_content_in_repo_version(

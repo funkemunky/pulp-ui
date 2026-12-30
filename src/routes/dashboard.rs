@@ -163,7 +163,7 @@ async fn render_authenticated_dashboard(state: AppState, user: AuthenticatedUser
     ) = tokio::join!(
         state.pulp.get_status_cached(&auth),
         state.pulp.plugins(&auth),
-        state.pulp.cached_enriched_repos(&nav.public_url, &nav.docker_host),
+        state.pulp.cached_enriched_repos(user.domain_opt(), &auth, &nav.public_url, &nav.docker_host),
         state.pulp.list_artifacts(domain, &auth, None),
         state.pulp.list_users(&auth, None),
         state.store.list_api_keys_for_user(&user.pulp_username),

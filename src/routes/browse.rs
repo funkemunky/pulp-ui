@@ -205,7 +205,7 @@ pub async fn browse_index(
 
     let repos = state
         .pulp
-        .cached_enriched_repos(&nav.public_url, &nav.docker_host)
+        .cached_enriched_repos(user.domain_opt(), &auth, &nav.public_url, &nav.docker_host)
         .await;
 
     // Filter in memory (cache returns all repos).
