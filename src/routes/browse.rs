@@ -184,7 +184,6 @@ pub async fn browse_index(
     };
     let nav = build_nav_context(&state, &user, "browse", None).await;
     let auth = user.upstream_auth();
-    let domain = user.domain_opt();
 
     let selected_format = q.format.clone().unwrap_or_else(|| "all".to_string());
     let search = q.q.clone().unwrap_or_default();
@@ -206,15 +205,32 @@ pub async fn browse_index(
 
     let repos = state
         .pulp
-        .list_repositories_enriched(
-            domain,
-            &auth,
-            filter_plugin.as_deref(),
-            Some(&search),
-            &nav.public_url,
-            &nav.docker_host,
-        )
+        .cached_enriched_repos(&nav.public_url, &nav.docker_host)
         .await;
+
+    // Filter in memory (cache returns all repos).
+    let search_lc = if search.is_empty() { None } else { Some(search.to_ascii_lowercase()) };
+    let repos: Vec<RepositorySummary> = repos
+        .into_iter()
+        .filter(|r| {
+            if let Some(ref f) = filter_plugin {
+                if !r.plugin_id.eq_ignore_ascii_case(f)
+                    && !format_name_for_plugin(&r.plugin_id).eq_ignore_ascii_case(f)
+                {
+                    return false;
+                }
+            }
+            if let Some(ref q) = search_lc {
+                let desc = r.description.as_deref().unwrap_or("");
+                if !r.name.to_ascii_lowercase().contains(q)
+                    && !desc.to_ascii_lowercase().contains(q)
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
 
     HtmlTemplate(BrowseIndexTemplate {
         nav,

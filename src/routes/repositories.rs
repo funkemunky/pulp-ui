@@ -10,7 +10,7 @@ use crate::error::{AppError, AppResult};
 use crate::pulp::{
     content_to_view, id_from_href, str_field, upload_artifact_to_repo, upload_maven_component,
     ContentItemView, DistributionSummary, MavenComponentUploadRequest, PluginSpec,
-    PublicationSummary, RemoteSummary, RepositorySummary,
+    PublicationSummary, RemoteSummary, RepositorySummary, format_name_for_plugin,
 };
 use crate::routes::artifacts::{
     build_maven_assets_from_form, parse_upload_multipart, MavenUploadFormCtx,
@@ -175,22 +175,39 @@ pub async fn list_repositories(
     });
     let nav = build_nav_context(&state, &user, "repositories", flash).await;
     let auth = user.upstream_auth();
-    let domain = user.domain_opt();
     let selected_plugin = q.plugin.clone().unwrap_or_else(|| "all".to_string());
     let search = q.q.clone().unwrap_or_default();
 
     let all_plugins = state.pulp.plugins(&auth).await;
     let repos = state
         .pulp
-        .list_repositories_enriched(
-            domain,
-            &auth,
-            Some(&selected_plugin),
-            Some(&search),
-            &nav.public_url,
-            &nav.docker_host,
-        )
+        .cached_enriched_repos(&nav.public_url, &nav.docker_host)
         .await;
+
+    // Filter in memory (cache returns all repos).
+    let selected_plugin_lc = selected_plugin.to_ascii_lowercase();
+    let search_lc = search.trim().to_ascii_lowercase();
+    let repos: Vec<RepositorySummary> = repos
+        .into_iter()
+        .filter(|r| {
+            if selected_plugin != "all"
+                && !selected_plugin.is_empty()
+                && !r.plugin_id.eq_ignore_ascii_case(&selected_plugin_lc)
+                && !format_name_for_plugin(&r.plugin_id).eq_ignore_ascii_case(&selected_plugin_lc)
+            {
+                return false;
+            }
+            if !search_lc.is_empty() {
+                let desc = r.description.as_deref().unwrap_or("");
+                if !r.name.to_ascii_lowercase().contains(&search_lc)
+                    && !desc.to_ascii_lowercase().contains(&search_lc)
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
 
     HtmlTemplate(RepoListTemplate {
         nav,

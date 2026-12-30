@@ -153,6 +153,12 @@ Repository layout:
   - Marked `maven` (`repositories/maven/maven/`) `supports_sync: false` in `src/pulp/plugins.rs` (Pulp's `pulp_maven` plugin does not expose a `/sync/` endpoint and uses on-demand pull-through caching via `MavenDistribution.remote`) and taught `discover_plugins()` to derive `supports_sync` directly from Pulp's OpenAPI `{..._repository_href}sync/` paths.
   - Updated `src/routes/repositories.rs` and `templates/repository_detail.html` so non-syncable repositories render pull-through cache / remote configuration guidance instead of a broken `Trigger Sync Task` button, and guarded `POST /repositories/{plugin}/{flavor}/{id}/sync` (plus upstream 404 fallback) to redirect cleanly with an explanatory flash message instead of surfacing a raw 404 error.
   - Improved `extract_pulp_error` in `src/pulp/client.rs` to strip Django HTML error pages into clean plain text, and added `test_maven_sync_tab_pull_through_and_sync_guard` in `tests/integration_test.rs`.
+- **Background Cache Warmer & Enriched Repository Caching**
+  - Added `PULP_CACHE_WARM_ENABLED` (default `true`) and `PULP_CACHE_WARM_INTERVAL_SECONDS` (default `120s`) in `src/config.rs`.
+  - Added `src/pulp/warmer.rs` (`CacheWarmer`) with periodic background refresh of all Pulp caches (plugins, status, public catalog, and enriched repos) so page loads are always hot.
+  - Added enriched repository cache in `PulpClient` (`cached_enriched_repos`) with singleflight refresh and automatic invalidation on all repository/distribution/publication mutations.
+  - Updated authenticated dashboard, browse, search, and repositories routes to use `cached_enriched_repos` instead of live `list_repositories_enriched` fetches.
+  - Updated `POST /system/plugins/refresh` to invalidate and re-warm the enriched cache.
 
 ### Latest Verification Results
 - `cargo clippy --all-targets -- -D warnings`: passed (0 warnings, 0 errors).

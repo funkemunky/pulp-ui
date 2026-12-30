@@ -807,7 +807,18 @@ pub async fn refresh_plugins(
 ) -> AppResult<Response> {
     verify_csrf(&user, form._csrf.as_deref(), &headers)?;
     state.pulp.invalidate_plugin_cache().await;
-    let _ = state.pulp.plugins(&user.upstream_auth()).await;
+    state.pulp.invalidate_enriched_cache().await;
+    let auth = user.upstream_auth();
+    let _ = state.pulp.plugins(&auth).await;
+    // Re-warm the enriched cache
+    tokio::spawn({
+        let pulp = state.pulp.clone();
+        let public_url = state.config.public_url.clone();
+        let docker_host = state.config.docker_registry_host();
+        async move {
+            let _ = pulp.cached_enriched_repos(&public_url, &docker_host).await;
+        }
+    });
     Ok(Redirect::to("/system?msg=Plugin+discovery+cache+refreshed").into_response())
 }
 

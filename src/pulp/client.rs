@@ -15,6 +15,7 @@ use crate::error::{AppError, AppResult};
 use crate::pulp::auth_strategy::{apply_upstream_auth, UpstreamAuth};
 use crate::pulp::plugins::{builtin_plugins, discover_plugins, id_from_href, PluginSpec};
 use crate::pulp::types::*;
+use crate::pulp::warmer::EnrichedRepoCache;
 
 const PLUGIN_CACHE_TTL: Duration = Duration::from_secs(900);
 const PLUGIN_CACHE_DEGRADED_TTL: Duration = Duration::from_secs(300);
@@ -52,6 +53,8 @@ pub struct PulpClient {
     status_refresh_lock: Arc<Mutex<()>>,
     public_catalog_cache: Arc<RwLock<Option<PublicCatalogCache>>>,
     public_catalog_refresh_lock: Arc<Mutex<()>>,
+    enriched_cache: Arc<RwLock<Option<EnrichedRepoCache>>>,
+    enriched_refresh_lock: Arc<Mutex<()>>,
 }
 
 impl PulpClient {
@@ -77,7 +80,17 @@ impl PulpClient {
             status_refresh_lock: Arc::new(Mutex::new(())),
             public_catalog_cache: Arc::new(RwLock::new(None)),
             public_catalog_refresh_lock: Arc::new(Mutex::new(())),
+            enriched_cache: Arc::new(RwLock::new(None)),
+            enriched_refresh_lock: Arc::new(Mutex::new(())),
         })
+    }
+
+    pub fn enriched_cache(&self) -> &Arc<RwLock<Option<EnrichedRepoCache>>> {
+        &self.enriched_cache
+    }
+
+    pub fn enriched_refresh_lock(&self) -> &Arc<Mutex<()>> {
+        &self.enriched_refresh_lock
     }
 
     pub fn http_client(&self) -> &Client {
@@ -202,6 +215,7 @@ impl PulpClient {
             || clean.starts_with("publications/")
         {
             self.invalidate_public_catalog_cache().await;
+            self.invalidate_enriched_cache().await;
         }
         Ok(parsed)
     }
@@ -217,6 +231,7 @@ impl PulpClient {
         let parsed = self.parse_json_response(resp).await?;
         if href.contains("/repositories/") {
             self.invalidate_public_catalog_cache().await;
+            self.invalidate_enriched_cache().await;
         }
         Ok(parsed)
     }
@@ -235,6 +250,7 @@ impl PulpClient {
             || href.contains("/publications/")
         {
             self.invalidate_public_catalog_cache().await;
+            self.invalidate_enriched_cache().await;
         }
         Ok(parsed)
     }
@@ -252,6 +268,7 @@ impl PulpClient {
             || href.contains("/publications/")
         {
             self.invalidate_public_catalog_cache().await;
+            self.invalidate_enriched_cache().await;
         }
         // DELETE often returns 202 with `{"task": "..."}` or 204 No Content.
         if let Ok(val) = serde_json::from_str::<Value>(&text) {
@@ -394,6 +411,11 @@ impl PulpClient {
 
     pub async fn invalidate_public_catalog_cache(&self) {
         let mut guard = self.public_catalog_cache.write().await;
+        *guard = None;
+    }
+
+    pub async fn invalidate_enriched_cache(&self) {
+        let mut guard = self.enriched_cache.write().await;
         *guard = None;
     }
 
@@ -990,6 +1012,57 @@ impl PulpClient {
             .await
             .into_iter()
             .find(|r| r.plugin_id == plugin_id && r.flavor == flavor && r.id == id)
+    }
+
+    /// Get enriched repositories from the warmer cache (for authenticated users).
+    /// Falls back to a live fetch if the cache is cold or stale.
+    pub async fn cached_enriched_repos(
+        &self,
+        public_url: &str,
+        docker_host: &str,
+    ) -> Vec<RepositorySummary> {
+        let ttl = Duration::from_secs(self.config.public_catalog_cache_ttl_secs);
+
+        if !ttl.is_zero() {
+            if let Some(cache) = self.enriched_cache.read().await.as_ref() {
+                if cache.fetched_at.elapsed() < ttl
+                    && cache.public_url == public_url
+                    && cache.docker_host == docker_host
+                {
+                    return cache.repos.clone();
+                }
+            }
+        }
+
+        // Singleflight: grab the refresh lock and check again.
+        let _guard = self.enriched_refresh_lock.lock().await;
+        if !ttl.is_zero() {
+            if let Some(cache) = self.enriched_cache.read().await.as_ref() {
+                if cache.fetched_at.elapsed() < ttl
+                    && cache.public_url == public_url
+                    && cache.docker_host == docker_host
+                {
+                    return cache.repos.clone();
+                }
+            }
+        }
+
+        // Live fetch
+        let auth = self.anonymous_browse_auth();
+        let repos = self
+            .list_repositories_enriched(None, &auth, None, None, public_url, docker_host)
+            .await;
+
+        if !ttl.is_zero() {
+            let mut guard = self.enriched_cache.write().await;
+            *guard = Some(EnrichedRepoCache {
+                repos: repos.clone(),
+                public_url: public_url.to_string(),
+                docker_host: docker_host.to_string(),
+                fetched_at: Instant::now(),
+            });
+        }
+        repos
     }
 
     pub async fn verify_content_in_repo_version(
