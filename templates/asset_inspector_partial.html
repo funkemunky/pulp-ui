@@ -1,45 +1,39 @@
 <div class="nx-inspector-header">
-  <div style="min-width:0;">
-    <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;">
-      <span class="badge badge-{{ item.badge_color }}">{{ item.badge }}</span>
-      <span class="xs muted mono">{{ item.format_name }} / {{ item.content_type }}</span>
-    </div>
+  <div>
     <h3>{{ item.title }}</h3>
-    <div class="xs muted mono" style="margin-top:2px; word-break:break-all;">{{ item.subtitle }}</div>
+    <p class="small muted mt-1">
+      <span class="meta"><span>{{ item.format_name }}</span><span>{{ item.content_type }}</span>{% if !item.subtitle.is_empty() %}<span class="mono">{{ item.subtitle }}</span>{% endif %}</span>
+    </p>
   </div>
 </div>
 
+{% if !item.download_url.is_empty() || !item.path.is_empty() %}
 <div class="nx-inspector-section">
   <div class="header-actions">
     {% if !item.download_url.is_empty() %}
-    <a href="{{ item.download_url }}" class="btn btn-primary btn-sm" target="_blank" rel="noopener noreferrer">Download Asset</a>
+    <a href="{{ item.download_url }}" class="btn btn-secondary btn-sm" target="_blank" rel="noopener noreferrer">Download</a>
     <button type="button" class="btn btn-secondary btn-sm" data-copy="{{ item.download_url }}">Copy URL</button>
     {% endif %}
     {% if !item.path.is_empty() %}
-    <button type="button" class="btn btn-secondary btn-sm" data-copy="{{ item.path }}">Copy Path</button>
-    {% endif %}
-    {% if !is_anonymous && !item.artifact_href.is_empty() %}
-    <a href="{{ item.artifact_href }}" class="btn btn-secondary btn-sm" target="_blank" rel="noopener noreferrer">Blob JSON</a>
+    <button type="button" class="btn btn-ghost btn-sm" data-copy="{{ item.path }}">Copy path</button>
     {% endif %}
   </div>
 </div>
+{% endif %}
 
 <div class="nx-inspector-section">
-  <div class="nx-inspector-title">Summary &amp; Coordinates</div>
+  <div class="nx-inspector-title">Details</div>
   <table class="nx-kv-table">
     {% if !item.path.is_empty() %}
     <tr><th>Path</th><td class="mono">{{ item.path }}</td></tr>
     {% endif %}
     <tr><th>Size</th><td>{{ item.size_human }}</td></tr>
     {% if !item.created.is_empty() %}
-    <tr><th>Created</th><td class="mono xs">{{ item.created }}</td></tr>
+    <tr><th>Created</th><td>{{ item.created }}</td></tr>
     {% endif %}
     {% for attr in item.attributes %}
     <tr><th>{{ attr.key }}</th><td class="mono">{{ attr.value }}</td></tr>
     {% endfor %}
-    {% if !is_anonymous %}
-    <tr><th>Content Href</th><td class="mono xs">{{ item.content_href }}</td></tr>
-    {% endif %}
   </table>
 </div>
 
@@ -50,28 +44,28 @@
   <div class="nx-checksum-row">
     <span class="nx-checksum-algo">MD5</span>
     <span class="nx-checksum-val" title="{{ item.md5 }}">{{ item.md5 }}</span>
-    <button type="button" class="btn btn-secondary btn-xs" data-copy="{{ item.md5 }}">Copy</button>
+    <button type="button" class="btn btn-ghost btn-xs" data-copy="{{ item.md5 }}">Copy</button>
   </div>
   {% endif %}
   {% if !item.sha1.is_empty() %}
   <div class="nx-checksum-row">
     <span class="nx-checksum-algo">SHA-1</span>
     <span class="nx-checksum-val" title="{{ item.sha1 }}">{{ item.sha1 }}</span>
-    <button type="button" class="btn btn-secondary btn-xs" data-copy="{{ item.sha1 }}">Copy</button>
+    <button type="button" class="btn btn-ghost btn-xs" data-copy="{{ item.sha1 }}">Copy</button>
   </div>
   {% endif %}
   {% if !item.sha256.is_empty() %}
   <div class="nx-checksum-row">
     <span class="nx-checksum-algo">SHA-256</span>
     <span class="nx-checksum-val" title="{{ item.sha256 }}">{{ item.sha256 }}</span>
-    <button type="button" class="btn btn-secondary btn-xs" data-copy="{{ item.sha256 }}">Copy</button>
+    <button type="button" class="btn btn-ghost btn-xs" data-copy="{{ item.sha256 }}">Copy</button>
   </div>
   {% endif %}
   {% if !item.sha512.is_empty() %}
   <div class="nx-checksum-row">
     <span class="nx-checksum-algo">SHA-512</span>
     <span class="nx-checksum-val" title="{{ item.sha512 }}">{{ item.sha512 }}</span>
-    <button type="button" class="btn btn-secondary btn-xs" data-copy="{{ item.sha512 }}">Copy</button>
+    <button type="button" class="btn btn-ghost btn-xs" data-copy="{{ item.sha512 }}">Copy</button>
   </div>
   {% endif %}
 </div>
@@ -79,28 +73,38 @@
 
 {% if !item.usage_snippet.is_empty() %}
 <div class="nx-inspector-section">
-  <div class="nx-inspector-title">{{ item.usage_label }}</div>
+  <div class="nx-inspector-title">How to use it</div>
+  {% if !item.usage_label.is_empty() %}
+  <p class="small muted mb-1">{{ item.usage_label }}</p>
+  {% endif %}
   <div class="code-block"><button type="button" class="copy-btn" data-copy="{{ item.usage_snippet }}">Copy</button>{{ item.usage_snippet }}</div>
 </div>
 {% endif %}
 
 {% if !is_anonymous %}
 <div class="nx-inspector-section">
-  <details>
-    <summary class="small muted" style="cursor:pointer; font-weight:600;">Raw Pulp JSON Metadata</summary>
-    <div class="code-block" style="margin-top:8px; max-height:260px; overflow:auto;">{{ item.raw_json }}</div>
+  <details class="disclosure">
+    <summary>Advanced <span class="muted">· raw data</span></summary>
+    <div class="disclosure-body">
+      <table class="nx-kv-table">
+        <tr><th>Pulp href</th><td class="mono xs">{{ item.content_href }}</td></tr>
+        {% if !item.artifact_href.is_empty() %}
+        <tr><th>File href</th><td class="mono xs"><a href="{{ item.artifact_href }}" target="_blank" rel="noopener noreferrer">{{ item.artifact_href }}</a></td></tr>
+        {% endif %}
+      </table>
+      <div class="code-block mt-2">{{ item.raw_json }}</div>
+    </div>
   </details>
 </div>
 {% endif %}
 
 {% if item.can_delete %}
 <div class="nx-inspector-section">
-  <div class="nx-inspector-title">Repository Actions</div>
-  <form method="post" action="/repositories/{{ item.repo_plugin }}/{{ item.repo_flavor }}/{{ item.repo_id }}/content/remove" data-confirm="Remove this asset from the repository?" data-confirm-action="Delete Asset">
+  <form method="post" action="/repositories/{{ item.repo_plugin }}/{{ item.repo_flavor }}/{{ item.repo_id }}/content/remove" data-confirm="Remove this item from the repository?" data-confirm-action="Remove">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="content_href" value="{{ item.content_href }}">
     <input type="hidden" name="return_to" value="{{ item.return_to }}">
-    <button type="submit" class="btn btn-danger btn-sm">Delete Asset from Repository</button>
+    <button type="submit" class="btn btn-danger btn-sm">Remove from repository</button>
   </form>
 </div>
 {% endif %}

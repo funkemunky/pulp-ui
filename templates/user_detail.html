@@ -1,10 +1,8 @@
 {% extends "base.html" %}
-{% block title %}User {{ target_user.username }}{% endblock %}
+{% block title %}{{ target_user.username }}{% endblock %}
 {% block content %}
 <nav class="nx-breadcrumb" aria-label="Breadcrumb">
-  <a href="/users">Security</a>
-  <span aria-hidden="true">/</span>
-  <a href="/users">Users</a>
+  <a href="/users">Users &amp; roles</a>
   <span aria-hidden="true">/</span>
   <span aria-current="page">{{ target_user.username }}</span>
 </nav>
@@ -12,89 +10,103 @@
 <div class="nx-page-header">
   <div>
     <h1>{{ target_user.username }}</h1>
-    <p>Pulp user profile, password management, and RBAC role assignments. Active API keys: <strong>{{ user_api_keys_count }}</strong>.</p>
-  </div>
-  <div class="header-actions">
-    <a href="/api-keys" class="btn btn-secondary btn-sm">User Tokens</a>
-    <a href="/users" class="btn btn-secondary btn-sm">← All Users</a>
+    <p>Edit this person's details and choose what they can do.</p>
   </div>
 </div>
 
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header"><h2>Edit User Profile</h2></div>
-    <div class="card-body">
-      <form method="post" action="/users/{{ target_user.id_str() }}/update">
-        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-        <div class="form-group"><label for="edit-user-email">Email</label><input id="edit-user-email" type="email" name="email" value="{{ target_user.email }}"></div>
-        <div class="form-row">
-          <div class="form-group"><label for="edit-user-first">First Name</label><input id="edit-user-first" type="text" name="first_name" value="{{ target_user.first_name }}"></div>
-          <div class="form-group"><label for="edit-user-last">Last Name</label><input id="edit-user-last" type="text" name="last_name" value="{{ target_user.last_name }}"></div>
-        </div>
-        <div class="form-group">
-          <label for="edit-user-password">New Password (leave blank to keep current)</label>
-          <input id="edit-user-password" type="password" name="password" placeholder="Optional">
-        </div>
-        <div class="form-row">
-          <label class="checkbox-row"><input type="checkbox" name="is_active" {% if target_user.is_active %}checked{% endif %}><span>Active</span></label>
-          <label class="checkbox-row"><input type="checkbox" name="is_staff" {% if target_user.is_staff %}checked{% endif %}><span>Staff / Admin</span></label>
-        </div>
-        <div class="header-actions" style="margin-top:16px;">
-          <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
-        </div>
-      </form>
+<div class="card">
+  <div class="card-body">
+    <table class="nx-kv-table">
+      <tbody>
+        <tr><th scope="row">Name</th><td>{{ target_user.full_name() }}</td></tr>
+        <tr><th scope="row">Email</th><td>{% if target_user.email.is_empty() %}—{% else %}{{ target_user.email }}{% endif %}</td></tr>
+        <tr><th scope="row">Access</th><td>{% if target_user.is_superuser %}Superuser{% else if target_user.is_staff %}Administrator{% else %}Member{% endif %}{% if !target_user.is_active %} <span class="badge state-revoked">Disabled</span>{% endif %}</td></tr>
+        <tr><th scope="row">API keys</th><td>{{ user_api_keys_count }} active · <a href="/api-keys">Manage API keys</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
 
-      <div style="margin-top:20px; padding-top:16px; border-top:1px solid var(--danger-border);">
-        <form method="post" action="/users/{{ target_user.id_str() }}/delete" data-confirm="Delete user {{ target_user.username }}?" data-confirm-action="Delete User">
+<div class="card">
+  <div class="card-header"><h2>Edit details</h2></div>
+  <div class="card-body">
+    <form method="post" action="/users/{{ target_user.id_str() }}/update">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <div class="form-group"><label for="edit-user-email">Email</label><input id="edit-user-email" type="email" name="email" value="{{ target_user.email }}"></div>
+      <div class="form-row">
+        <div class="form-group"><label for="edit-user-first">First name</label><input id="edit-user-first" type="text" name="first_name" value="{{ target_user.first_name }}"></div>
+        <div class="form-group"><label for="edit-user-last">Last name</label><input id="edit-user-last" type="text" name="last_name" value="{{ target_user.last_name }}"></div>
+      </div>
+      <div class="form-group">
+        <label for="edit-user-password">New password</label>
+        <input id="edit-user-password" type="password" name="password" placeholder="Leave blank to keep the current password">
+      </div>
+      <div class="form-row">
+        <label class="checkbox-row"><input type="checkbox" name="is_active" {% if target_user.is_active %}checked{% endif %}><span>Account is active</span></label>
+        <label class="checkbox-row"><input type="checkbox" name="is_staff" {% if target_user.is_staff %}checked{% endif %}><span>Administrator</span></label>
+      </div>
+      <div class="form-actions mt-3">
+        <button type="submit" class="btn btn-primary">Save changes</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h2>Roles ({{ user_roles.len() }})</h2></div>
+  {% if user_roles.is_empty() %}
+  <div class="empty-state"><p>No roles assigned yet. Assign one below to give this user access.</p></div>
+  {% else %}
+  <div class="list">
+    {% for ur in user_roles %}
+    <div class="list-item">
+      <div class="list-item-main">
+        <div class="list-item-title mono">{{ ur.role }}</div>
+        <div class="list-item-meta">{% if let Some(obj) = ur.content_object %}Only for <span class="mono">{{ obj }}</span>{% else %}Applies everywhere{% endif %}</div>
+      </div>
+      <div class="list-item-aside">
+        <form method="post" action="/users/{{ target_user.id_str() }}/roles/{{ ur.id_str() }}/remove" class="inline-form" data-confirm="Remove role {{ ur.role }} from {{ target_user.username }}?" data-confirm-action="Remove role">
           <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-          <button type="submit" class="btn btn-danger btn-sm">Delete User</button>
+          <button type="submit" class="btn btn-danger btn-xs">Remove</button>
         </form>
       </div>
     </div>
+    {% endfor %}
   </div>
-
-  <div class="card">
-    <div class="card-header"><h2>Assigned RBAC Roles ({{ user_roles.len() }})</h2></div>
-    <div class="card-body">
-      {% if user_roles.is_empty() %}
-      <p class="muted small" style="margin-bottom:14px;">No roles assigned to this user yet.</p>
-      {% else %}
-      <table style="margin-bottom:18px;">
-        <thead><tr><th>Role</th><th>Scope</th><th><span class="sr-only">Actions</span></th></tr></thead>
-        <tbody>
-          {% for ur in user_roles %}
-          <tr>
-            <td class="mono xs"><strong>{{ ur.role }}</strong></td>
-            <td class="mono xs muted">{{ ur.content_object.as_deref().unwrap_or("global") }}</td>
-            <td>
-              <form method="post" action="/users/{{ target_user.id_str() }}/roles/{{ ur.id_str() }}/remove" class="inline-form" data-confirm="Remove role {{ ur.role }} from {{ target_user.username }}?" data-confirm-action="Remove Role">
-                <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-                <button type="submit" class="btn btn-danger btn-xs">Remove</button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-      {% endif %}
-
-      <div class="nx-inspector-title">Assign Role</div>
-      <form method="post" action="/users/{{ target_user.id_str() }}/roles/add">
-        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-        <div class="form-group">
-          <label for="assign-role-name">Role</label>
-          <input id="assign-role-name" type="text" name="role" list="all-roles-list" placeholder="core.admin" required>
-          <datalist id="all-roles-list">
-            {% for r in all_roles %}<option value="{{ r.name }}">{{ r.description.as_deref().unwrap_or("") }}</option>{% endfor %}
-          </datalist>
+  {% endif %}
+  <div class="card-body">
+    <form method="post" action="/users/{{ target_user.id_str() }}/roles/add">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <div class="form-group">
+        <label for="assign-role-name">Assign a role</label>
+        <input id="assign-role-name" type="text" name="role" list="all-roles-list" placeholder="core.admin" required>
+        <datalist id="all-roles-list">
+          {% for r in all_roles %}<option value="{{ r.name }}">{{ r.description.as_deref().unwrap_or("") }}</option>{% endfor %}
+        </datalist>
+      </div>
+      <details class="disclosure">
+        <summary>Limit to one object <span class="muted">· optional</span></summary>
+        <div class="disclosure-body">
+          <div class="form-group">
+            <label for="assign-role-object">Object href</label>
+            <input id="assign-role-object" type="text" name="content_object" placeholder="/pulp/api/v3/repositories/container/container/...">
+            <p class="xs muted mt-1">Leave blank to apply the role everywhere.</p>
+          </div>
         </div>
-        <div class="form-group">
-          <label for="assign-role-object">Object Scope Href (optional — blank for global)</label>
-          <input id="assign-role-object" type="text" name="content_object" placeholder="/pulp/api/v3/repositories/container/container/...">
-        </div>
-        <button type="submit" class="btn btn-primary btn-sm">Assign Role</button>
-      </form>
-    </div>
+      </details>
+      <button type="submit" class="btn btn-secondary">Assign role</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h2>Delete user</h2></div>
+  <div class="card-body">
+    <p class="muted small mb-3">Deleting this user can't be undone.</p>
+    <form method="post" action="/users/{{ target_user.id_str() }}/delete" data-confirm="Delete user {{ target_user.username }}?" data-confirm-action="Delete user">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <button type="submit" class="btn btn-danger">Delete user</button>
+    </form>
   </div>
 </div>
 {% endblock %}

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>{% block title %}Public Repositories{% endblock %} · Pulp Repository Manager</title>
+  <title>{% block title %}Public repositories{% endblock %} · Pulp</title>
   <script>
     (function(){try{var s=localStorage.getItem("pulp-ui-theme");if(s==="dark"||(!s&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}})();
   </script>
@@ -17,25 +17,23 @@
   <header class="nx-topbar nx-topbar-public">
     <div class="nx-topbar-left">
       <a href="/" class="nx-brand">
-        <svg class="nx-hex" viewBox="0 0 32 32" aria-hidden="true">
-          <polygon points="16,2 29,9.5 29,22.5 16,30 3,22.5 3,9.5" fill="#1b7ec2" stroke="#53c2f0" stroke-width="1.8"/>
-          <polygon points="16,8 23.5,12.2 23.5,19.8 16,24 8.5,19.8 8.5,12.2" fill="#0e1e33" opacity="0.45"/>
-          <circle cx="16" cy="16" r="4" fill="#ffffff"/>
+        <svg class="nx-logo" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="currentColor"/>
+          <path d="M16 7.5l7.5 4.25v8.5L16 24.5l-7.5-4.25v-8.5z M8.5 11.75L16 16l7.5-4.25 M16 16v8.5" fill="none" stroke="#fff" stroke-width="1.9" stroke-linejoin="round"/>
         </svg>
         <div class="nx-brand-text">
-          <strong>Pulp Repository Manager</strong>
-          <span>Public Repository Catalog</span>
+          <strong>Pulp</strong>
         </div>
       </a>
     </div>
 
     <div class="nx-topbar-right">
-      <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Toggle light or dark theme" aria-label="Toggle theme" aria-pressed="false">
+      <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Switch theme" aria-label="Switch theme" aria-pressed="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
         </svg>
       </button>
-      <a href="/login" class="btn btn-primary btn-sm">Sign In</a>
+      <a href="/login" class="btn btn-primary btn-sm">Sign in</a>
     </div>
   </header>
 
@@ -47,7 +45,6 @@
     </div>
   </div>
 
-  <!-- Shared Copy Repository URL Modal -->
   <div id="nx-url-modal" class="nx-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="nx-url-modal-title">
     <div class="nx-modal">
       <div class="nx-modal-header">
@@ -55,15 +52,12 @@
         <button type="button" class="nx-icon-btn" data-modal-close aria-label="Close">&times;</button>
       </div>
       <div class="nx-modal-body">
-        <p class="small muted">Copy this URL into your build tool, package manager, or Docker client configuration.</p>
+        <p class="muted">Use this URL in your package manager, build tool or Docker client.</p>
         <div class="nx-modal-url-row">
-          <input id="nx-url-modal-input" type="text" readonly>
+          <input id="nx-url-modal-input" type="text" readonly aria-label="Repository URL">
           <button type="button" class="btn btn-primary" data-copy-target="nx-url-modal-input">Copy</button>
         </div>
         <p id="nx-url-modal-hint" class="hint hidden"></p>
-      </div>
-      <div class="nx-modal-footer">
-        <button type="button" class="btn btn-secondary btn-sm" data-modal-close>Close</button>
       </div>
     </div>
   </div>

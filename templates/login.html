@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Sign In · Pulp Repository Manager</title>
+  <title>Sign in · Pulp</title>
   <script>
     (function(){try{var s=localStorage.getItem("pulp-ui-theme");if(s==="dark"||(!s&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}})();
   </script>
@@ -12,89 +12,74 @@
   <script src="/static/js/app.js" defer></script>
 </head>
 <body class="login-page">
+  <div class="login-brand">
+    <svg class="nx-logo" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="8" fill="currentColor"/>
+      <path d="M16 7.5l7.5 4.25v8.5L16 24.5l-7.5-4.25v-8.5z M8.5 11.75L16 16l7.5-4.25 M16 16v8.5" fill="none" stroke="#fff" stroke-width="1.9" stroke-linejoin="round"/>
+    </svg>
+    <span>Pulp</span>
+  </div>
+
   <main class="login-card">
-    <div class="login-card-header" style="justify-content:space-between;">
-      <div style="display:flex; align-items:center; gap:12px;">
-        <svg class="nx-hex" viewBox="0 0 32 32" style="width:34px; height:34px;" aria-hidden="true">
-          <polygon points="16,2 29,9.5 29,22.5 16,30 3,22.5 3,9.5" fill="#1b7ec2" stroke="#53c2f0" stroke-width="1.8"/>
-          <polygon points="16,8 23.5,12.2 23.5,19.8 16,24 8.5,19.8 8.5,12.2" fill="#0e1e33" opacity="0.45"/>
-          <circle cx="16" cy="16" r="4" fill="#ffffff"/>
-        </svg>
-        <div>
-          <strong>Pulp Repository Manager</strong>
-          <span>Unified Registry &amp; Auth Gateway</span>
+    <h1>Sign in</h1>
+    <p class="lead">Use your account to browse and manage packages.</p>
+
+    {% if let Some(msg) = notice %}
+    <div class="alert alert-success" role="status">{{ msg }}</div>
+    {% endif %}
+
+    {% if let Some(err) = error %}
+    <div class="alert alert-error" role="alert">{{ err }}</div>
+    {% endif %}
+
+    {% if oidc_enabled %}
+    <a href="/auth/oidc/login?next={{ next }}" class="btn btn-oidc btn-block">{{ oidc_button_label }}</a>
+    {% endif %}
+
+    {% if let Some(proxy_url) = proxy_login_url %}
+      {% if oidc_enabled %}
+      <a href="{{ proxy_url }}" class="btn btn-secondary btn-block mt-2">Sign in with single sign-on</a>
+      {% else %}
+      <a href="{{ proxy_url }}" class="btn btn-oidc btn-block">Sign in with SSO</a>
+      {% endif %}
+    {% endif %}
+
+    {% if (oidc_enabled || proxy_login_url.is_some()) && basic_enabled %}
+    <div class="divider"><span>or use a username and password</span></div>
+    {% endif %}
+
+    {% if basic_enabled %}
+    <form method="post" action="/login/basic">
+      <input type="hidden" name="next" value="{{ next }}">
+      <div class="form-group">
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" autocomplete="username" required autofocus>
+      </div>
+      <div class="form-group">
+        <label for="password">Password</label>
+        <div class="nx-password-wrap">
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <button type="button" class="nx-password-toggle" data-password-toggle="password" aria-pressed="false" aria-label="Show password">Show</button>
         </div>
       </div>
-      <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Toggle light or dark theme" aria-label="Toggle theme" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-        </svg>
-      </button>
-    </div>
+      <button type="submit" class="btn btn-primary btn-block mt-2">Sign in</button>
+    </form>
+    {% endif %}
 
-    <div class="login-card-body">
-      <p class="muted small" style="margin-bottom: 18px;">
-        Browse, search, and administer Docker/OCI, APT, Cargo, Maven, RPM, PyPI, NPM, Ansible, and raw repositories in Pulp 3.
-      </p>
-
-      {% if let Some(msg) = notice %}
-      <div class="alert alert-success" role="status">{{ msg }}</div>
-      {% endif %}
-
-      {% if let Some(err) = error %}
-      <div class="alert alert-error" role="alert">{{ err }}</div>
-      {% endif %}
-
-      {% if oidc_enabled %}
-      <a href="/auth/oidc/login?next={{ next }}" class="btn btn-oidc btn-block">
-        {{ oidc_button_label }}
-      </a>
-      {% endif %}
-
-      {% if let Some(proxy_url) = proxy_login_url %}
-        {% if oidc_enabled %}
-        <a href="{{ proxy_url }}" class="btn btn-secondary btn-block" style="margin-top:8px;">
-          Sign in via Reverse Proxy SSO
-        </a>
-        {% else %}
-        <a href="{{ proxy_url }}" class="btn btn-oidc btn-block">
-          Sign in with SSO
-        </a>
-        {% endif %}
-      {% endif %}
-
-      {% if (oidc_enabled || proxy_login_url.is_some()) && basic_enabled %}
-      <div class="divider"><span>or sign in with Pulp credentials</span></div>
-      {% endif %}
-
-      {% if basic_enabled %}
-      <form method="post" action="/login/basic">
-        <input type="hidden" name="next" value="{{ next }}">
-        <div class="form-group">
-          <label for="username">Username</label>
-          <input id="username" name="username" type="text" autocomplete="username" placeholder="admin" required autofocus>
-        </div>
-        <div class="form-group">
-          <label for="password">Password</label>
-          <div class="nx-password-wrap">
-            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required>
-            <button type="button" class="nx-password-toggle" data-password-toggle="password" aria-pressed="false" aria-label="Show password">Show</button>
-          </div>
-        </div>
-        <button type="submit" class="btn btn-primary btn-block">Sign In</button>
-      </form>
-      {% endif %}
-
-      {% if allow_anonymous_browse %}
-      <p class="small" style="margin-top: 14px; text-align: center;">
-        <a href="/">← Browse public repositories</a>
-      </p>
-      {% endif %}
-
-      <p class="subtle xs" style="margin-top: 18px; text-align: center;">
-        Upstream: <span class="mono">{{ pulp_url }}</span>
-      </p>
-    </div>
+    {% if allow_anonymous_browse %}
+    <p class="text-center mt-4">
+      <a href="/">Browse public repositories without signing in</a>
+    </p>
+    {% endif %}
   </main>
+
+  <div class="login-footer">
+    <span title="{{ pulp_url }}">Connected to <span class="mono">{{ pulp_url }}</span></span>
+    <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Switch theme" aria-label="Switch theme" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+      </svg>
+    </button>
+  </div>
 </body>
 </html>

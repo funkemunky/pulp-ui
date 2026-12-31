@@ -125,6 +125,8 @@ struct SystemTemplate {
     nav: NavContext,
     active_section: String,
     versions: Vec<PulpVersion>,
+    pulp_reachable: bool,
+    pulp_version: String,
     worker_count: usize,
     content_app_count: usize,
     db_connected: bool,
@@ -134,12 +136,6 @@ struct SystemTemplate {
     content_guards: Vec<SimpleRow>,
     signing_services: Vec<SimpleRow>,
     audits: Vec<AuditLogRecord>,
-    auth_mode: String,
-    remote_user_header: String,
-    oidc_enabled: bool,
-    oidc_issuer: String,
-    docker_gateway_enabled: bool,
-    docker_token_mode: String,
     db_backend: String,
     security: SecuritySettingsView,
     api_result: Option<String>,
@@ -150,8 +146,6 @@ struct SystemTemplate {
 #[template(path = "client_setup.html")]
 struct ClientSetupTemplate {
     nav: NavContext,
-    docker_service: String,
-    oidc_enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -298,6 +292,7 @@ async fn render_system(
         state.store.list_recent_audits(50),
     );
     let status = status_res.ok();
+    let pulp_reachable = status.is_some();
     let worker_count = status.as_ref().map(|s| s.online_workers.len()).unwrap_or(0);
     let content_app_count = status
         .as_ref()
@@ -318,6 +313,11 @@ async fn render_system(
         .map(|s| s.storage_used_human())
         .unwrap_or_else(|| "—".to_string());
     let versions = status.map(|s| s.versions).unwrap_or_default();
+    let pulp_version = versions
+        .iter()
+        .find(|v| v.component == "core")
+        .map(|v| v.version.clone())
+        .unwrap_or_else(|| "Unknown".to_string());
     let domains = domains_res
         .unwrap_or_default()
         .into_iter()
@@ -350,7 +350,6 @@ async fn render_system(
 
     let audits = audits_res.unwrap_or_default();
     let sec = state.security.current();
-    let oidc_issuer = state.oidc.issuer_url().await.unwrap_or_default();
     let security = SecuritySettingsView::from_effective(
         &sec,
         user.is_admin,
@@ -361,6 +360,8 @@ async fn render_system(
         nav,
         active_section: section.to_string(),
         versions,
+        pulp_reachable,
+        pulp_version,
         worker_count,
         content_app_count,
         db_connected,
@@ -370,12 +371,6 @@ async fn render_system(
         content_guards,
         signing_services,
         audits,
-        auth_mode: sec.pulp_auth_mode.as_str().to_string(),
-        remote_user_header: sec.pulp_remote_user_header.clone(),
-        oidc_enabled: sec.oidc_enabled,
-        oidc_issuer,
-        docker_gateway_enabled: sec.docker_gateway_enabled,
-        docker_token_mode: sec.docker_token_mode.as_str().to_string(),
         db_backend: state.store.backend_name().to_string(),
         security,
         api_result,
@@ -854,12 +849,7 @@ pub async fn client_setup_page(
     RequireWebUser(user): RequireWebUser,
 ) -> Response {
     let nav = build_nav_context(&state, &user, "client_setup", None).await;
-    let sec = state.security.current();
-    HtmlTemplate(ClientSetupTemplate {
-        nav,
-        docker_service: sec.docker_service_name.clone(),
-        oidc_enabled: sec.oidc_enabled,
-    })
+    HtmlTemplate(ClientSetupTemplate { nav })
     .into_response()
 }
 

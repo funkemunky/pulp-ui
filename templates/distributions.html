@@ -1,108 +1,103 @@
 {% extends "base.html" %}
 {% block title %}Distributions{% endblock %}
 {% block content %}
-<nav class="nx-breadcrumb" aria-label="Breadcrumb">
-  <a href="/repositories">Administration</a>
-  <span aria-hidden="true">/</span>
-  <span aria-current="page">Distributions</span>
-</nav>
-
 <div class="nx-page-header">
   <div>
     <h1>Distributions</h1>
-    <p>Expose repositories or publications via HTTP base paths and container registry namespaces.</p>
+    <p>Where clients download content from. Each one serves a repository at a URL.</p>
   </div>
 </div>
 
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header"><h2>Active Distributions ({{ distributions.len() }})</h2></div>
-    {% if distributions.is_empty() %}
-    <div class="empty-state">No distributions configured yet.</div>
-    {% else %}
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Type</th><th>Name</th><th>Base Path</th><th>Visibility</th><th>URL</th><th><span class="sr-only">Actions</span></th></tr></thead>
-        <tbody>
-          {% for d in distributions %}
-          <tr>
-            <td><span class="badge badge-{{ d.plugin_color }}">{{ d.plugin_badge }}</span></td>
-            <td><strong>{{ d.name }}</strong><div class="mono xs muted">{{ d.flavor }}</div></td>
-            <td class="mono xs">{{ d.base_path }}</td>
-            <td>
-              {% if d.is_private %}<span class="badge badge-amber">private</span>
-              {% else %}<span class="badge state-online">public</span>{% endif %}
-            </td>
-            <td>
-              {% if d.plugin_id == "container" %}
-              <button type="button" class="btn btn-secondary btn-xs" data-url-modal data-url-modal-title="{{ d.name }}" data-url-modal-url="{{ nav.docker_host }}/{{ d.base_path }}">Copy</button>
-              {% else if !d.base_url.is_empty() %}
-              <button type="button" class="btn btn-secondary btn-xs" data-url-modal data-url-modal-title="{{ d.name }}" data-url-modal-url="{{ d.base_url }}">Copy</button>
-              {% else %}
-              <button type="button" class="btn btn-secondary btn-xs" data-url-modal data-url-modal-title="{{ d.name }}" data-url-modal-url="{{ nav.public_url }}/pulp/content/{{ d.base_path }}/">Copy</button>
-              {% endif %}
-            </td>
-            <td>
-              <form method="post" action="/resources/delete" class="inline-form" data-confirm="Delete distribution {{ d.name }}?" data-confirm-action="Delete Distribution">
-                <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-                <input type="hidden" name="href" value="{{ d.pulp_href }}">
-                <input type="hidden" name="return_to" value="/distributions">
-                <button type="submit" class="btn btn-danger btn-xs">Delete</button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
-  </div>
-
-  <div class="card">
-    <div class="card-header"><h2>Create Distribution</h2></div>
-    <div class="card-body">
-      <form method="post" action="/distributions">
-        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-        <div class="form-group">
-          <label for="dist-plugin-flavor">Plugin &amp; Flavor</label>
-          <select id="dist-plugin-flavor" name="plugin_flavor" required>
-            {% for p in plugins %}
-              {% for df in p.distribution_flavors %}
-              <option value="{{ p.id }}::{{ df }}">[{{ p.short_badge }}] {{ p.display_name }} ({{ df }})</option>
-              {% endfor %}
+<details class="disclosure mb-4" {% if distributions.is_empty() %}open{% endif %}>
+  <summary>Add distribution</summary>
+  <div class="disclosure-body">
+    <form method="post" action="/distributions">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <div class="form-group">
+        <label for="dist-plugin-flavor">Format</label>
+        <select id="dist-plugin-flavor" name="plugin_flavor" required>
+          {% for p in plugins %}
+            {% for df in p.distribution_flavors %}
+            <option value="{{ p.id }}::{{ df }}">{{ p.display_name }} ({{ df }})</option>
             {% endfor %}
-          </select>
-        </div>
-        <div class="form-row">
-          <div class="form-group"><label for="dist-name">Name</label><input id="dist-name" type="text" name="name" placeholder="team-app" required></div>
-          <div class="form-group"><label for="dist-base-path">Base Path</label><input id="dist-base-path" type="text" name="base_path" placeholder="team/app" required></div>
-        </div>
-        <div class="form-row">
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="dist-name">Name</label><input id="dist-name" type="text" name="name" placeholder="team-app" required></div>
+        <div class="form-group"><label for="dist-base-path">URL path</label><input id="dist-base-path" type="text" name="base_path" placeholder="team/app" required></div>
+      </div>
+      <div class="form-group">
+        <label for="dist-target-href">Serves</label>
+        <input id="dist-target-href" type="text" name="target_href" list="dist-targets" placeholder="Choose a repository or publication" required>
+        <datalist id="dist-targets">
+          {% for r in repos %}<option value="{{ r.pulp_href }}">Repository: {{ r.name }} ({{ r.plugin_badge }})</option>{% endfor %}
+          {% for pub in publications %}<option value="{{ pub.pulp_href }}">Publication: {{ pub.id }} ({{ pub.plugin_badge }})</option>{% endfor %}
+        </datalist>
+      </div>
+      <details class="disclosure">
+        <summary>Advanced <span class="muted">· optional</span></summary>
+        <div class="disclosure-body">
           <div class="form-group">
-            <label for="dist-target-kind">Target Kind</label>
+            <label for="dist-target-kind">What it serves</label>
             <select id="dist-target-kind" name="target_kind">
-              <option value="repository">Repository (Direct / Auto)</option>
-              <option value="publication">Publication (Pinned Snapshot)</option>
+              <option value="repository">A repository (always the latest version)</option>
+              <option value="publication">A publication (a fixed snapshot)</option>
             </select>
           </div>
           <div class="form-group">
-            <label for="dist-target-href">Target Href</label>
-            <input id="dist-target-href" type="text" name="target_href" list="dist-targets" placeholder="/pulp/api/v3/..." required>
-            <datalist id="dist-targets">
-              {% for r in repos %}<option value="{{ r.pulp_href }}">[Repo {{ r.plugin_badge }}] {{ r.name }}</option>{% endfor %}
-              {% for pub in publications %}<option value="{{ pub.pulp_href }}">[Pub {{ pub.plugin_badge }}] {{ pub.id }}</option>{% endfor %}
-            </datalist>
+            <label class="checkbox-row">
+              <input type="checkbox" name="private">
+              <span>Private (container images only; require sign-in to pull)</span>
+            </label>
           </div>
         </div>
-        <div class="form-group">
-          <label class="checkbox-row">
-            <input type="checkbox" name="private">
-            <span>Private (container distributions only — require authentication to pull)</span>
-          </label>
-        </div>
-        <button type="submit" class="btn btn-primary btn-sm">Create Distribution</button>
-      </form>
-    </div>
+      </details>
+      <div class="form-actions mt-3">
+        <button type="submit" class="btn btn-primary">Add distribution</button>
+      </div>
+    </form>
   </div>
+</details>
+
+<div class="card">
+  <div class="card-header"><h2>{{ distributions.len() }} distribution{% if distributions.len() != 1 %}s{% endif %}</h2></div>
+  {% if distributions.is_empty() %}
+  <div class="empty-state">
+    <h3>No distributions yet</h3>
+    <p>A distribution makes a repository available to clients. Add one above to get started.</p>
+  </div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Name</th><th>Format</th><th>Path</th><th>Access</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody>
+        {% for d in distributions %}
+        <tr>
+          <td><strong>{{ d.name }}</strong></td>
+          <td><span class="badge badge-{{ d.plugin_color }}" title="{{ d.flavor }}">{{ d.plugin_badge }}</span></td>
+          <td class="mono xs">{{ d.base_path }}</td>
+          <td class="small muted">{% if d.is_private %}Private{% else %}Public{% endif %}</td>
+          <td class="actions">
+            {% if d.plugin_id == "container" %}
+            <button type="button" class="btn btn-secondary btn-xs" data-url-modal data-url-modal-title="{{ d.name }}" data-url-modal-url="{{ nav.docker_host }}/{{ d.base_path }}">Copy URL</button>
+            {% else if !d.base_url.is_empty() %}
+            <button type="button" class="btn btn-secondary btn-xs" data-url-modal data-url-modal-title="{{ d.name }}" data-url-modal-url="{{ d.base_url }}">Copy URL</button>
+            {% else %}
+            <button type="button" class="btn btn-secondary btn-xs" data-url-modal data-url-modal-title="{{ d.name }}" data-url-modal-url="{{ nav.public_url }}/pulp/content/{{ d.base_path }}/">Copy URL</button>
+            {% endif %}
+            <form method="post" action="/resources/delete" class="inline-form" data-confirm="Delete distribution {{ d.name }}?" data-confirm-action="Delete distribution">
+              <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+              <input type="hidden" name="href" value="{{ d.pulp_href }}">
+              <input type="hidden" name="return_to" value="/distributions">
+              <button type="submit" class="btn btn-danger btn-xs">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
 </div>
 {% endblock %}

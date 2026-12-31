@@ -1,103 +1,100 @@
 {% extends "base.html" %}
-{% block title %}Search Components{% endblock %}
+{% block title %}Search{% endblock %}
 {% block content %}
-<nav class="nx-breadcrumb" aria-label="Breadcrumb">
-  <a href="/">Welcome</a>
-  <span aria-hidden="true">/</span>
-  <span aria-current="page">Search</span>
-</nav>
-
 <div class="nx-page-header">
   <div>
-    <h1>Search Components &amp; Assets</h1>
-    <p>Query packages, Maven GAV coordinates, Docker tags, Debian packages, or checksums across installed Pulp plugins.</p>
+    <h1>Search</h1>
+    <p>Find packages and files across all your repositories.</p>
   </div>
 </div>
 
 <div class="card">
-  <form method="get" action="/search">
-    <div class="nx-search-criteria">
-      <div class="form-group">
-        <label for="s-q">Keyword</label>
-        <input id="s-q" type="text" name="q" value="{{ q }}" placeholder="e.g. headscale, xuggler, nginx">
-      </div>
-      <div class="form-group">
-        <label for="s-format">Format</label>
-        <select id="s-format" name="format">
-          <option value="all" {% if format == "all" %}selected{% endif %}>All formats</option>
-          {% for p in all_plugins %}
-            {% if p.installed && !p.content_types.is_empty() %}
-            <option value="{{ p.id }}" {% if format == p.id %}selected{% endif %}>{{ p.short_badge }} · {{ p.display_name }}</option>
-            {% endif %}
-          {% endfor %}
-        </select>
-      </div>
-      <div class="form-group">
-        <label for="s-repo">Repository</label>
-        <select id="s-repo" name="repo">
-          <option value="">All repositories</option>
-          {% for r in repos %}
-          <option value="{{ r.name }}" {% if repo == r.name %}selected{% endif %}>[{{ r.plugin_badge }}] {{ r.name }}</option>
-          {% endfor %}
-        </select>
-      </div>
-      <div class="form-group">
-        <label for="s-group">Group / Section</label>
-        <input id="s-group" type="text" name="group" value="{{ group }}" placeholder="com.example">
-      </div>
-      <div class="form-group">
-        <label for="s-name">Name / Artifact</label>
-        <input id="s-name" type="text" name="name" value="{{ name }}" placeholder="artifact-id">
-      </div>
-      <div class="form-group">
-        <label for="s-version">Version</label>
-        <input id="s-version" type="text" name="version" value="{{ version }}" placeholder="1.0.0">
-      </div>
-      <div class="form-group">
-        <label for="s-sha">Checksum (SHA-256/1/MD5)</label>
-        <input id="s-sha" type="text" name="sha256" value="{{ sha256 }}" class="mono" placeholder="abc123...">
-      </div>
-    </div>
-    <div class="nx-toolbar" style="border-bottom:none;">
-      <button type="submit" class="btn btn-primary btn-sm">Search</button>
-      <a href="/search" class="btn btn-secondary btn-sm">Clear</a>
-      <span class="nx-toolbar-spacer"></span>
+  <form method="get" action="/search" class="search-form-body">
+    <div class="search-main">
+      <label for="s-q" class="sr-only">Search</label>
+      <input id="s-q" type="text" name="q" value="{{ q }}" placeholder="Package name, keyword, or checksum">
+      <label for="s-format" class="sr-only">Format</label>
+      <select id="s-format" name="format">
+        <option value="all" {% if format == "all" %}selected{% endif %}>All formats</option>
+        {% for p in all_plugins %}
+          {% if p.installed && !p.content_types.is_empty() %}
+          <option value="{{ p.id }}" {% if format == p.id %}selected{% endif %}>{{ p.display_name }}</option>
+          {% endif %}
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-primary">Search</button>
       {% if has_searched %}
-      <span class="small muted"><strong>{{ results.len() }}</strong> matches</span>
+      <a href="/search" class="btn btn-ghost">Clear</a>
       {% endif %}
     </div>
+
+    <details class="disclosure search-more"{% if !repo.is_empty() || !group.is_empty() || !name.is_empty() || !version.is_empty() || !sha256.is_empty() %} open{% endif %}>
+      <summary>More filters</summary>
+      <div class="disclosure-body">
+        <div class="nx-search-criteria">
+          <div class="form-group">
+            <label for="s-repo">Repository</label>
+            <select id="s-repo" name="repo">
+              <option value="">All repositories</option>
+              {% for r in repos %}
+              <option value="{{ r.name }}" {% if repo == r.name %}selected{% endif %}>{{ r.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="s-group">Group</label>
+            <input id="s-group" type="text" name="group" value="{{ group }}" placeholder="com.example">
+          </div>
+          <div class="form-group">
+            <label for="s-name">Name</label>
+            <input id="s-name" type="text" name="name" value="{{ name }}" placeholder="my-package">
+          </div>
+          <div class="form-group">
+            <label for="s-version">Version</label>
+            <input id="s-version" type="text" name="version" value="{{ version }}" placeholder="1.0.0">
+          </div>
+          <div class="form-group">
+            <label for="s-sha">Checksum</label>
+            <input id="s-sha" type="text" name="sha256" value="{{ sha256 }}" class="mono" placeholder="SHA-256, SHA-1, or MD5">
+          </div>
+        </div>
+      </div>
+    </details>
   </form>
 </div>
 
 {% if !has_searched %}
-<div class="card card-body">
-  <h3 style="font-size:13.5px; margin-bottom:10px;">Quick Search by Format</h3>
-  <div class="nx-pill-bar" style="margin-bottom:0;">
-    {% for p in all_plugins %}
-      {% if p.installed && !p.content_types.is_empty() %}
-      <a href="/search?format={{ p.id }}" class="nx-pill">
-        <span class="badge badge-{{ p.color }}" style="margin-right:4px;">{{ p.short_badge }}</span>{{ p.display_name }}
-      </a>
-      {% endif %}
-    {% endfor %}
+<div class="card">
+  <div class="empty-state">
+    <p>Type a name or checksum above to search, or pick a format to see everything in it.</p>
+    <div class="nx-pill-bar mt-3">
+      {% for p in all_plugins %}
+        {% if p.installed && !p.content_types.is_empty() %}
+        <a href="/search?format={{ p.id }}" class="nx-pill">{{ p.display_name }}</a>
+        {% endif %}
+      {% endfor %}
+    </div>
   </div>
 </div>
 {% else %}
 <div class="nx-split">
-  <section class="nx-pane">
+  <section class="nx-pane" aria-label="Search results">
     <div class="card-header">
-      <h2>Search Results ({{ results.len() }})</h2>
-      <span class="xs muted">Click any row to inspect</span>
+      <h2>{{ results.len() }} {% if results.len() == 1 %}result{% else %}results{% endif %}</h2>
+      {% if !results.is_empty() %}
+      <span class="small muted">Select a row to see details</span>
+      {% endif %}
     </div>
     {% if results.is_empty() %}
-    <div class="empty-state">No components or assets matched your search criteria.</div>
+    <div class="empty-state">
+      <p>Nothing matched your search. Try a shorter keyword or remove some filters.</p>
+      <a href="/search" class="btn btn-secondary btn-sm">Clear search</a>
+    </div>
     {% else %}
-    <div class="table-wrap" style="max-height:calc(100vh - 300px); overflow-y:auto;">
+    <div class="table-wrap search-results-scroll">
       <table>
         <thead>
           <tr>
-            <th>Format</th>
-            <th>Group</th>
             <th>Name</th>
             <th>Version</th>
             <th>Repository</th>
@@ -113,14 +110,16 @@
             hx-target="#search-inspector"
             hx-swap="innerHTML"
           >
-            <td><span class="badge badge-{{ row.plugin_color }}">{{ row.plugin_badge }}</span></td>
-            <td class="mono xs muted">{% if row.group.is_empty() %}—{% else %}{{ row.group }}{% endif %}</td>
-            <td><strong>{{ row.name }}</strong><div class="mono xs subtle">{{ row.path }}</div></td>
-            <td class="mono xs">{% if row.version.is_empty() %}—{% else %}{{ row.version }}{% endif %}</td>
-            <td class="xs">
+            <td>
+              <strong>{{ row.name }}</strong>
+              <div class="mono xs muted">{% if !row.group.is_empty() %}{{ row.group }} · {% endif %}{{ row.path }}</div>
+            </td>
+            <td class="mono small">{% if row.version.is_empty() %}<span class="muted">-</span>{% else %}{{ row.version }}{% endif %}</td>
+            <td class="small">
               {% if row.repo_name == "—" %}
-              <span class="muted">—</span>
+              <span class="muted">-</span>
               {% else %}
+              <span class="badge badge-{{ row.plugin_color }}">{{ row.plugin_badge }}</span>
               <a href="{{ row.repo_browse_url }}" onclick="event.stopPropagation();">{{ row.repo_name }}</a>
               {% endif %}
             </td>
@@ -132,13 +131,12 @@
     {% endif %}
   </section>
 
-  <aside class="nx-pane nx-inspector-wrap">
+  <aside class="nx-pane nx-inspector-wrap" aria-label="Result details">
     <div class="card-header">
-      <h2>Component Inspector</h2>
-      <span class="xs muted">Checksums &amp; snippets</span>
+      <h2>Details</h2>
     </div>
     <div id="search-inspector" aria-live="polite">
-      <div class="empty-state">Select a search result on the left to inspect its coordinates, checksums, and download snippet.</div>
+      <div class="empty-state"><p>Select a result to see its details, checksums, and how to use it.</p></div>
     </div>
   </aside>
 </div>

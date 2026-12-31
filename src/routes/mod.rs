@@ -12,8 +12,8 @@ pub mod users;
 
 use askama::Template;
 use axum::extract::{Path, Request, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
@@ -147,20 +147,39 @@ pub async fn build_nav_context(
     }
 }
 
-pub async fn serve_static(Path(path): Path<String>) -> Response {
+/// Serves embedded assets with a content-hash ETag. Clients revalidate on every
+/// load (`no-cache`), so a new release's CSS/JS is picked up immediately while
+/// unchanged assets cost only a `304 Not Modified`.
+pub async fn serve_static(Path(path): Path<String>, headers: HeaderMap) -> Response {
     let clean = path.trim_start_matches('/');
     match StaticAssets::get(clean) {
         Some(content) => {
-            let mime = mime_guess::from_path(clean).first_or_octet_stream();
-            Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_TYPE, mime.as_ref())
-                .header(CACHE_CONTROL, "public, max-age=3600")
-                .body(axum::body::Body::from(content.data.into_owned()))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            let hash = content.metadata.sha256_hash();
+            let etag = format!("\"{}\"", hex_prefix(&hash));
+            let not_modified = headers
+                .get(IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"));
+            let builder = Response::builder()
+                .header(ETAG, &etag)
+                .header(CACHE_CONTROL, "no-cache");
+            let resp = if not_modified {
+                builder.status(StatusCode::NOT_MODIFIED).body(axum::body::Body::empty())
+            } else {
+                let mime = mime_guess::from_path(clean).first_or_octet_stream();
+                builder
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, mime.as_ref())
+                    .body(axum::body::Body::from(content.data.into_owned()))
+            };
+            resp.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
         None => (StatusCode::NOT_FOUND, "Not found").into_response(),
     }
+}
+
+fn hex_prefix(bytes: &[u8]) -> String {
+    bytes.iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
 pub async fn healthz(State(state): State<AppState>) -> Response {

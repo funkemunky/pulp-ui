@@ -167,8 +167,8 @@ impl EffectiveSecuritySettings {
             let info = match id.as_str() {
                 "oidc" => RealmInfo {
                     id,
-                    name: "OpenID Connect (OIDC / SSO)".to_string(),
-                    description: "Authorization Code + PKCE login against an external identity provider.".to_string(),
+                    name: "Single sign-on (OIDC)".to_string(),
+                    description: "Sign in through your identity provider, such as Keycloak or Okta.".to_string(),
                     enabled: self.oidc_enabled,
                     status_detail: self
                         .oidc_issuer_url
@@ -177,31 +177,31 @@ impl EffectiveSecuritySettings {
                 },
                 "trusted_proxy" => RealmInfo {
                     id,
-                    name: "Trusted Proxy SSO Realm".to_string(),
-                    description: "Accept authenticated user/email/group headers from a reverse proxy (e.g. oauth2-proxy).".to_string(),
+                    name: "Reverse proxy sign-in".to_string(),
+                    description: "Trust the signed-in user passed along by a proxy like oauth2-proxy.".to_string(),
                     enabled: self.auth_trust_proxy_headers,
-                    status_detail: format!("Header: {}", self.auth_trust_proxy_user_header),
+                    status_detail: format!("Reads the {} header", self.auth_trust_proxy_user_header),
                 },
                 "pulp_basic" => RealmInfo {
                     id,
-                    name: "Pulp Local Basic Realm".to_string(),
-                    description: "Interactive username and password authentication verified against Pulp 3.".to_string(),
+                    name: "Username and password".to_string(),
+                    description: "Sign in with a Pulp username and password.".to_string(),
                     enabled: self.auth_enable_basic_login,
-                    status_detail: format!("Upstream mode: {}", self.pulp_auth_mode.as_str()),
+                    status_detail: format!("Pulp auth mode: {}", self.pulp_auth_mode.as_str()),
                 },
                 "api_keys" => RealmInfo {
                     id,
-                    name: "API Key / User Token Realm".to_string(),
-                    description: "Scoped Argon2id-hashed tokens (pui_...) via Bearer, X-API-Key, or HTTP Basic.".to_string(),
+                    name: "API keys".to_string(),
+                    description: "Let tools and CI sign in with an API key instead of a password.".to_string(),
                     enabled: self.api_keys_enabled,
-                    status_detail: "Scoped REST, content & CLI auth".to_string(),
+                    status_detail: "For CLIs, package managers and CI".to_string(),
                 },
                 "docker_bearer" => RealmInfo {
                     id,
-                    name: "Docker Registry V2 Bearer Realm".to_string(),
-                    description: "OCI /v2/ challenge & /token/ exchange for Docker, Podman, and Buildx.".to_string(),
+                    name: "Docker registry sign-in".to_string(),
+                    description: "Let Docker and Podman log in to the built-in registry.".to_string(),
                     enabled: self.docker_gateway_enabled,
-                    status_detail: format!("mode: {} · {}", self.docker_token_mode.as_str(), self.docker_service_name),
+                    status_detail: format!("Registry: {}", self.docker_service_name),
                 },
                 _ => continue,
             };

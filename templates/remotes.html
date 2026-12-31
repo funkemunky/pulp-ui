@@ -1,104 +1,107 @@
 {% extends "base.html" %}
 {% block title %}Remotes{% endblock %}
 {% block content %}
-<nav class="nx-breadcrumb" aria-label="Breadcrumb">
-  <a href="/repositories">Administration</a>
-  <span aria-hidden="true">/</span>
-  <span aria-current="page">Remotes</span>
-</nav>
-
 <div class="nx-page-header">
   <div>
     <h1>Remotes</h1>
-    <p>Upstream registries and mirrors for synchronizing Pulp proxy repositories.</p>
+    <p>Upstream sources Pulp can sync content from.</p>
   </div>
 </div>
 
-<div class="grid-2">
-  <div class="card">
-    <form method="get" action="/remotes" class="nx-toolbar">
-      <strong class="small">Configured Remotes ({{ remotes.len() }})</strong>
-      <span class="nx-toolbar-spacer"></span>
-      <select name="plugin" onchange="this.form.submit()" aria-label="Filter remotes by plugin">
-        <option value="all" {% if selected_plugin == "all" %}selected{% endif %}>All plugins</option>
+<details class="disclosure mb-4" {% if remotes.is_empty() %}open{% endif %}>
+  <summary>Add remote</summary>
+  <div class="disclosure-body">
+    <form method="post" action="/remotes">
+      <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+      <div class="form-group">
+        <label for="rem-plugin-flavor">Format</label>
+        <select id="rem-plugin-flavor" name="plugin_flavor" required>
+          {% for p in plugins %}
+            {% for rf in p.remote_flavors %}
+            <option value="{{ p.id }}::{{ rf }}">{{ p.display_name }} ({{ rf }})</option>
+            {% endfor %}
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="rem-name">Name</label><input id="rem-name" type="text" name="name" placeholder="upstream-mirror" required></div>
+        <div class="form-group"><label for="rem-url">Upstream URL</label><input id="rem-url" type="url" name="url" placeholder="https://registry-1.docker.io" required></div>
+      </div>
+      <details class="disclosure">
+        <summary>Advanced <span class="muted">· optional</span></summary>
+        <div class="disclosure-body">
+          <div class="form-group">
+            <label for="rem-policy">Download policy</label>
+            <select id="rem-policy" name="policy">
+              <option value="immediate">immediate (download everything when syncing)</option>
+              <option value="on_demand">on_demand (download when a client asks)</option>
+              <option value="streamed">streamed (pass through without storing)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <div class="form-group"><label for="rem-username">Username</label><input id="rem-username" type="text" name="username"></div>
+            <div class="form-group"><label for="rem-password">Password or token</label><input id="rem-password" type="password" name="password"></div>
+          </div>
+          <div class="form-row">
+            <div class="form-group"><label for="rem-deb-dist">APT distributions</label><input id="rem-deb-dist" type="text" name="distributions" placeholder="bookworm"></div>
+            <div class="form-group"><label for="rem-deb-comp">APT components</label><input id="rem-deb-comp" type="text" name="components" placeholder="main"></div>
+            <div class="form-group"><label for="rem-deb-arch">APT architectures</label><input id="rem-deb-arch" type="text" name="architectures" placeholder="amd64"></div>
+          </div>
+          <div class="form-group">
+            <label class="checkbox-row"><input type="checkbox" name="tls_validation" checked><span>Validate TLS certificates</span></label>
+          </div>
+        </div>
+      </details>
+      <div class="form-actions mt-3">
+        <button type="submit" class="btn btn-primary">Add remote</button>
+      </div>
+    </form>
+  </div>
+</details>
+
+<div class="card">
+  <div class="card-header">
+    <h2>{{ remotes.len() }} remote{% if remotes.len() != 1 %}s{% endif %}</h2>
+    <form method="get" action="/remotes">
+      <select name="plugin" onchange="this.form.submit()" aria-label="Filter remotes by format">
+        <option value="all" {% if selected_plugin == "all" %}selected{% endif %}>All formats</option>
         {% for p in plugins %}
         {% if !p.remote_flavors.is_empty() %}
-        <option value="{{ p.id }}" {% if selected_plugin == p.id %}selected{% endif %}>{{ p.short_badge }} · {{ p.display_name }}</option>
+        <option value="{{ p.id }}" {% if selected_plugin == p.id %}selected{% endif %}>{{ p.display_name }}</option>
         {% endif %}
         {% endfor %}
       </select>
     </form>
-    {% if remotes.is_empty() %}
-    <div class="empty-state">No remotes configured yet.</div>
-    {% else %}
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Type</th><th>Name</th><th>URL</th><th>Policy</th><th><span class="sr-only">Actions</span></th></tr></thead>
-        <tbody>
-          {% for r in remotes %}
-          <tr>
-            <td><span class="badge badge-{{ r.plugin_color }}">{{ r.plugin_badge }}</span></td>
-            <td><strong>{{ r.name }}</strong><div class="mono xs muted">{{ r.flavor }}</div></td>
-            <td class="mono xs">{{ r.url }}</td>
-            <td class="xs">{{ r.policy }}</td>
-            <td>
-              <form method="post" action="/resources/delete" class="inline-form" data-confirm="Delete remote {{ r.name }}?" data-confirm-action="Delete Remote">
-                <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-                <input type="hidden" name="href" value="{{ r.pulp_href }}">
-                <input type="hidden" name="return_to" value="/remotes">
-                <button type="submit" class="btn btn-danger btn-xs">Delete</button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% endif %}
   </div>
-
-  <div class="card">
-    <div class="card-header"><h2>Create Remote</h2></div>
-    <div class="card-body">
-      <form method="post" action="/remotes">
-        <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-        <div class="form-group">
-          <label for="rem-plugin-flavor">Plugin &amp; Flavor</label>
-          <select id="rem-plugin-flavor" name="plugin_flavor" required>
-            {% for p in plugins %}
-              {% for rf in p.remote_flavors %}
-              <option value="{{ p.id }}::{{ rf }}">[{{ p.short_badge }}] {{ p.display_name }} ({{ rf }})</option>
-              {% endfor %}
-            {% endfor %}
-          </select>
-        </div>
-        <div class="form-row">
-          <div class="form-group"><label for="rem-name">Name</label><input id="rem-name" type="text" name="name" placeholder="upstream-mirror" required></div>
-          <div class="form-group">
-            <label for="rem-policy">Policy</label>
-            <select id="rem-policy" name="policy">
-              <option value="immediate">immediate</option>
-              <option value="on_demand">on_demand</option>
-              <option value="streamed">streamed</option>
-            </select>
-          </div>
-        </div>
-        <div class="form-group"><label for="rem-url">Upstream URL</label><input id="rem-url" type="url" name="url" placeholder="https://registry-1.docker.io" required></div>
-        <div class="form-row">
-          <div class="form-group"><label for="rem-username">Username (optional)</label><input id="rem-username" type="text" name="username"></div>
-          <div class="form-group"><label for="rem-password">Password / Token (optional)</label><input id="rem-password" type="password" name="password"></div>
-        </div>
-        <div class="form-row">
-          <div class="form-group"><label for="rem-deb-dist">APT Distributions (deb)</label><input id="rem-deb-dist" type="text" name="distributions" placeholder="bookworm"></div>
-          <div class="form-group"><label for="rem-deb-comp">APT Components (deb)</label><input id="rem-deb-comp" type="text" name="components" placeholder="main"></div>
-          <div class="form-group"><label for="rem-deb-arch">APT Arch (deb)</label><input id="rem-deb-arch" type="text" name="architectures" placeholder="amd64"></div>
-        </div>
-        <div class="form-group">
-          <label class="checkbox-row"><input type="checkbox" name="tls_validation" checked><span>Validate TLS certificates</span></label>
-        </div>
-        <button type="submit" class="btn btn-primary btn-sm">Create Remote</button>
-      </form>
-    </div>
+  {% if remotes.is_empty() %}
+  <div class="empty-state">
+    <h3>No remotes yet</h3>
+    <p>A remote tells Pulp where to sync content from. Add one above to get started.</p>
   </div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Name</th><th>Format</th><th>URL</th><th>Download policy</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody>
+        {% for r in remotes %}
+        <tr>
+          <td><strong>{{ r.name }}</strong></td>
+          <td><span class="badge badge-{{ r.plugin_color }}" title="{{ r.flavor }}">{{ r.plugin_badge }}</span></td>
+          <td class="mono xs truncate" title="{{ r.url }}">{{ r.url }}</td>
+          <td class="small muted">{{ r.policy }}</td>
+          <td class="actions">
+            <form method="post" action="/resources/delete" class="inline-form" data-confirm="Delete remote {{ r.name }}?" data-confirm-action="Delete remote">
+              <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+              <input type="hidden" name="href" value="{{ r.pulp_href }}">
+              <input type="hidden" name="return_to" value="/remotes">
+              <button type="submit" class="btn btn-danger btn-xs">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
 </div>
 {% endblock %}

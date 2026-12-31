@@ -1,9 +1,7 @@
 {% extends "base.html" %}
-{% block title %}Browse {{ repo_name }}{% endblock %}
+{% block title %}{{ repo_name }}{% endblock %}
 {% block content %}
 <nav class="nx-breadcrumb" aria-label="Breadcrumb">
-  <a href="/">Welcome</a>
-  <span aria-hidden="true">/</span>
   <a href="/browse">Browse</a>
   <span aria-hidden="true">/</span>
   <span aria-current="page">{{ repo_name }}</span>
@@ -14,40 +12,35 @@
     <h1>
       <span class="badge badge-{{ plugin.color }}">{{ plugin.short_badge }}</span>
       <span>{{ repo_name }}</span>
-      <span class="badge state-{{ repo_type }}">{{ repo_type }}</span>
-      <span class="badge state-online">Online</span>
     </h1>
     <p>
-      {% if repo_description.is_empty() %}{{ plugin.display_name }} ({{ format_name }}){% else %}{{ repo_description }}{% endif %}
-      {% if !distribution_url.is_empty() %}
-      · <span class="mono xs">{{ distribution_url }}</span>
-      {% endif %}
+      <span class="meta"><span>{{ plugin.display_name }}</span><span>{{ repo_type }}</span>{% if !distribution_url.is_empty() %}<span class="mono">{{ distribution_url }}</span>{% endif %}</span>
     </p>
+    {% if !repo_description.is_empty() %}
+    <p>{{ repo_description }}</p>
+    {% endif %}
   </div>
   <div class="header-actions">
     {% if !distribution_url.is_empty() %}
     <button
       type="button"
-      class="btn btn-secondary btn-sm"
+      class="btn btn-secondary"
       data-url-modal
       data-url-modal-title="{{ repo_name }} ({{ format_name }})"
       data-url-modal-url="{{ distribution_url }}"
       data-url-modal-hint="Base path: {{ distribution_base_path }}"
     >Copy URL</button>
     {% endif %}
-    <a href="/artifacts/upload?plugin={{ plugin.id }}&repo={{ repo_href }}" class="btn btn-secondary btn-sm">Upload</a>
-    {% if !is_push_repo %}
-    <a href="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}?tab=sync" class="btn btn-secondary btn-sm">Sync</a>
-    {% endif %}
-    <a href="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}" class="btn btn-primary btn-sm">Manage Repo</a>
+    <a href="/artifacts/upload?plugin={{ plugin.id }}&repo={{ repo_href }}" class="btn btn-secondary">Upload</a>
+    <a href="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}" class="btn btn-secondary">Manage</a>
   </div>
 </div>
 
-<div class="card" style="margin-bottom:12px;">
+<div class="card">
   <div class="nx-toolbar">
-    <form method="get" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+    <form method="get" class="browse-toolbar-form">
       {% if plugin.content_types.len() > 1 %}
-      <label class="xs muted" for="browse-ct"><strong>Content:</strong></label>
+      <label for="browse-ct">Content</label>
       <select id="browse-ct" name="content_type" onchange="this.form.submit()">
         {% for ct in plugin.content_types %}
         <option value="{{ ct.slug }}" {% if selected_content_type == ct.slug %}selected{% endif %}>{{ ct.label }}</option>
@@ -55,11 +48,11 @@
       </select>
       {% endif %}
       {% if !versions.is_empty() %}
-      <label class="xs muted" for="browse-ver"><strong>Version:</strong></label>
+      <label for="browse-ver">Version</label>
       <select id="browse-ver" name="version" onchange="this.form.submit()">
         {% for v in versions %}
         <option value="{{ v.pulp_href }}" {% if selected_version_href == v.pulp_href %}selected{% endif %}>
-          v{{ v.number }} ({{ v.present_count }} items)
+          Version {{ v.number }} ({{ v.present_count }} items)
         </option>
         {% endfor %}
       </select>
@@ -68,34 +61,27 @@
 
     <span class="nx-toolbar-spacer"></span>
 
-    <input id="tree-filter-input" type="text" value="{{ initial_filter }}" aria-label="Filter tree path or name" placeholder="Filter tree path or name..." class="nx-toolbar-input">
-    <button type="button" id="tree-expand-all" class="btn btn-secondary btn-xs">Expand All</button>
-    <button type="button" id="tree-collapse-all" class="btn btn-secondary btn-xs">Collapse All</button>
+    <input id="tree-filter-input" type="text" value="{{ initial_filter }}" aria-label="Filter by path or name" placeholder="Filter by path or name" class="nx-toolbar-input">
+    <button type="button" id="tree-expand-all" class="btn btn-ghost btn-xs">Expand</button>
+    <button type="button" id="tree-collapse-all" class="btn btn-ghost btn-xs">Collapse</button>
   </div>
 </div>
 
 <div class="nx-split">
-  <!-- Left Pane: Hierarchical Tree Browser -->
-  <section class="nx-pane" aria-label="Component tree">
+  <section class="nx-pane" aria-label="Repository contents">
     <div class="card-header">
-      <h2>Tree Browser</h2>
-      <span class="xs muted">
-        Showing <strong>{{ item_count }}</strong> of <strong>{{ total_count }}</strong> items
-        {% if total_pages > 1 %} · Page {{ page }}/{{ total_pages }}{% endif %}
+      <h2>Contents</h2>
+      <span class="small muted">
+        {{ item_count }} of {{ total_count }} items
       </span>
     </div>
-
     {% if tree_rows.is_empty() %}
     <div class="empty-state">
-      <p>No content units found in this repository version.</p>
+      <p>This repository is empty.</p>
       {% if plugin.is_container() %}
-      <p class="xs muted" style="margin-top:8px;">
-        Push an image with <span class="mono">docker push {{ nav.docker_host }}/{% if distribution_base_path.is_empty() %}{{ repo_name }}{% else %}{{ distribution_base_path }}{% endif %}:latest</span>
-      </p>
+      <p class="small muted mt-2">Push an image with <span class="mono">docker push {{ nav.docker_host }}/{% if distribution_base_path.is_empty() %}{{ repo_name }}{% else %}{{ distribution_base_path }}{% endif %}:latest</span></p>
       {% else %}
-      <p style="margin-top:10px;">
-        <a href="/artifacts/upload?plugin={{ plugin.id }}&repo={{ repo_href }}" class="btn btn-primary btn-sm">Upload First Artifact</a>
-      </p>
+      <a href="/artifacts/upload?plugin={{ plugin.id }}&repo={{ repo_href }}" class="btn btn-primary btn-sm">Upload a file</a>
       {% endif %}
     </div>
     {% else %}
@@ -138,13 +124,12 @@
           hx-target="#asset-inspector"
           hx-swap="innerHTML"
         >
-          <span style="width:14px; flex-shrink:0;" aria-hidden="true"></span>
+          <span class="nx-tree-spacer" aria-hidden="true"></span>
           <svg class="nx-tree-icon file" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
           <span class="nx-tree-label">{{ row.label }}</span>
           {% if !row.size_human.is_empty() %}
           <span class="nx-tree-meta">{{ row.size_human }}</span>
           {% endif %}
-          <span class="badge badge-{{ plugin.color }}" style="font-size:0.6875rem; padding:1px 5px;">{{ row.badge }}</span>
         </button>
         {% endif %}
       {% endfor %}
@@ -152,42 +137,38 @@
     {% endif %}
 
     {% if total_pages > 1 %}
-    <div class="nx-toolbar" style="border-top:1px solid var(--border-subtle); border-bottom:none;">
+    <div class="nx-toolbar">
       {% if has_prev %}
-      <a class="btn btn-secondary btn-xs" href="?content_type={{ selected_content_type }}&version={{ self.urlenc(selected_version_href) }}&page={{ prev_page }}">← Prev</a>
+      <a class="btn btn-secondary btn-xs" href="?content_type={{ selected_content_type }}&version={{ self.urlenc(selected_version_href) }}&page={{ prev_page }}">Previous</a>
       {% endif %}
       <span class="nx-toolbar-spacer"></span>
-      <span class="xs muted">Page {{ page }} of {{ total_pages }}</span>
+      <span class="small muted">Page {{ page }} of {{ total_pages }}</span>
       <span class="nx-toolbar-spacer"></span>
       {% if has_next %}
-      <a class="btn btn-secondary btn-xs" href="?content_type={{ selected_content_type }}&version={{ self.urlenc(selected_version_href) }}&page={{ next_page }}">Next →</a>
+      <a class="btn btn-secondary btn-xs" href="?content_type={{ selected_content_type }}&version={{ self.urlenc(selected_version_href) }}&page={{ next_page }}">Next</a>
       {% endif %}
     </div>
     {% endif %}
   </section>
 
-  <!-- Right Pane: HTMX Asset / Component Inspector -->
-  <aside class="nx-pane nx-inspector-wrap" aria-label="Asset inspector">
+  <aside class="nx-pane nx-inspector-wrap" aria-label="Item details">
     <div class="card-header">
-      <h2>Asset &amp; Component Inspector</h2>
-      <span class="xs muted">Live metadata &amp; checksums</span>
+      <h2>Details</h2>
     </div>
     <div id="asset-inspector" aria-live="polite">
       <div class="empty-state">
-        <p><strong>Select an item from the tree</strong></p>
-        <p class="xs muted" style="margin-top:6px;">
-          Click any file, package, tag, or manifest on the left to inspect its coordinates, MD5/SHA-1/SHA-256/SHA-512 checksums, direct download URL, and client snippets.
-        </p>
+        <p>Select a file in the tree to see its details, checksums, and how to use it.</p>
       </div>
-      <div class="nx-inspector-section" style="border-top:1px solid var(--border-subtle);">
-        <div class="nx-inspector-title">Repository Summary</div>
-        <table class="nx-kv-table">
-          <tr><th>Format</th><td><span class="badge badge-{{ plugin.color }}">{{ plugin.short_badge }}</span> {{ format_name }}</td></tr>
-          <tr><th>Type</th><td><span class="badge state-{{ repo_type }}">{{ repo_type }}</span></td></tr>
-          <tr><th>Flavor</th><td class="mono">{{ flavor }}</td></tr>
-          <tr><th>Total Items</th><td>{{ total_count }}</td></tr>
-          <tr><th>Pulp Href</th><td class="mono xs">{{ repo_href }}</td></tr>
-        </table>
+      <div class="nx-inspector-section">
+        <details class="disclosure">
+          <summary>Advanced</summary>
+          <div class="disclosure-body">
+            <table class="nx-kv-table">
+              <tr><th>Type</th><td>{{ flavor }}</td></tr>
+              <tr><th>Pulp href</th><td class="mono xs">{{ repo_href }}</td></tr>
+            </table>
+          </div>
+        </details>
       </div>
     </div>
   </aside>

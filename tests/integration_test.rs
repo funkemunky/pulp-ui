@@ -1933,7 +1933,7 @@ async fn test_nexus_maven_multi_asset_upload_flow() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(html.contains("Select a Repository to Upload To"));
+    assert!(html.contains("1. Choose a repository"));
     assert!(html.contains("maven-releases"));
     assert!(html.contains("starter-files"));
 
@@ -2171,13 +2171,13 @@ async fn test_security_realms_and_auth_settings_ui() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(html.contains("Authentication Realms"));
-    assert!(html.contains("OpenID Connect (OIDC / SSO)"));
-    assert!(html.contains("Trusted Proxy SSO Realm"));
-    assert!(html.contains("Pulp Local Basic Realm"));
-    assert!(html.contains("API Key / User Token Realm"));
-    assert!(html.contains("Docker Registry V2 Bearer Realm"));
-    assert!(html.contains("Save Security &amp; Realm Settings"));
+    assert!(html.contains(r#"id="nx-realms-table" aria-label="Sign-in methods""#));
+    assert!(html.contains("Single sign-on (OIDC)"));
+    assert!(html.contains("Reverse proxy sign-in"));
+    assert!(html.contains("Username and password"));
+    assert!(html.contains("API keys"));
+    assert!(html.contains("Docker registry sign-in"));
+    assert!(html.contains(">Save changes</button>"));
 
     // 2. Non-admin session receives 403 Forbidden on POST /system/security
     let user_sess = pulp_ui::auth::create_user_session(
@@ -2358,7 +2358,7 @@ async fn test_security_realms_and_auth_settings_ui() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let replica_sec_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(replica_sec_html.contains("Database Override Active"));
+    assert!(replica_sec_html.contains("Using saved settings."));
     assert!(replica_sec_html.contains("live-client"));
     assert!(replica_sec_html.contains(&oidc_issuer));
     assert!(replica_sec_html.contains("Sign in with Live Mock SSO"));
@@ -2724,8 +2724,8 @@ async fn test_anonymous_public_repositories_view_and_isolation() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(html.contains("Public Repositories"));
-    assert!(html.contains("Sign In"));
+    assert!(html.contains("Public repositories"));
+    assert!(html.contains("Sign in"));
     assert!(html.contains("maven-releases"));
     assert!(!html.contains("private-images"));
     assert!(!html.contains("starter-files"));
@@ -2864,7 +2864,7 @@ async fn test_anonymous_public_repositories_view_and_isolation() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let auth_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(auth_html.contains("Welcome to Pulp Repository Manager"));
+    assert!(auth_html.contains("<h1>Welcome back</h1>"));
 
     // 4. Disabling auth_allow_anonymous_browse in /system/security immediately locks down GET /
     let disable_body = serde_urlencoded::to_string([
@@ -3022,11 +3022,25 @@ async fn test_ui_accessibility_and_hig_compliance() {
 
     // 7. Embedded stylesheet includes HIG/M3 focus, motion, high contrast, and coarse-pointer targets
     let r = app
+        .clone()
         .oneshot(Request::get("/static/css/app.css").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers().get("cache-control").unwrap(), "no-cache");
+    let etag = r.headers().get("etag").expect("static assets carry an ETag").clone();
     let css = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/static/css/app.css")
+                .header("if-none-match", etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
     assert!(css.contains(":focus-visible"));
     assert!(css.contains("prefers-reduced-motion: reduce"));
     assert!(css.contains("prefers-contrast: more"));

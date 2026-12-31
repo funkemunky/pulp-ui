@@ -1,49 +1,46 @@
 {% extends "base.html" %}
-{% block title %}Client & Docker Setup{% endblock %}
+{% block title %}Set up your tools{% endblock %}
 {% block content %}
-<nav class="nx-breadcrumb" aria-label="Breadcrumb">
-  <a href="/system">Administration</a>
-  <span aria-hidden="true">/</span>
-  <span aria-current="page">Client &amp; Docker Setup</span>
-</nav>
-
 <div class="nx-page-header">
   <div>
-    <h1>Client &amp; Docker Authentication Setup</h1>
-    <p>Copy-paste snippets to connect Docker, Podman, Cargo, APT, Maven, PyPI, NPM, RPM, and curl through the middleware.</p>
+    <h1>Set up your tools</h1>
+    <p>Connect Docker, pip, Cargo, and other tools to this server using an API key.</p>
   </div>
-  <a href="/api-keys" class="btn btn-primary btn-sm">Generate API Key</a>
+  <div class="header-actions"><a href="/api-keys" class="btn btn-primary">Create an API key</a></div>
 </div>
 
 <div class="card">
-  <div class="card-header"><h2>1. Docker &amp; Podman Clients (Registry V2 Gateway)</h2></div>
   <div class="card-body">
-    <p class="muted small" style="margin-bottom:10px;">
-      Authenticate using your Pulp username (<span class="mono">{{ nav.user.pulp_username }}</span>) and any active API key with <span class="mono">docker:pull</span> / <span class="mono">docker:push</span> scope (or <span class="mono">-u _token</span>). Service name: <span class="mono">{{ docker_service }}</span>.
-    </p>
-    <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>docker login {{ nav.docker_host }} -u {{ nav.user.pulp_username }} -p &lt;YOUR_API_KEY&gt;
-docker pull {{ nav.docker_host }}/my-namespace/my-image:latest
-docker tag local-image:v1 {{ nav.docker_host }}/my-namespace/my-image:v1
-docker push {{ nav.docker_host }}/my-namespace/my-image:v1</div>
-    <p class="hint">For local HTTP registries without TLS, add <span class="mono">"insecure-registries": ["{{ nav.docker_host }}"]</span> to <span class="mono">/etc/docker/daemon.json</span>.</p>
+    <p>Each tool signs in as <span class="mono">{{ nav.user.pulp_username }}</span> and uses an API key in place of a password. Create a key first, then replace <span class="mono">&lt;YOUR_API_KEY&gt;</span> in the examples below. Replace <span class="mono">&lt;base_path&gt;</span> with the base path of your repository's distribution.</p>
   </div>
 </div>
 
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header"><h2>2. Pulp REST API / curl / CI</h2></div>
-    <div class="card-body">
-      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>curl -H "Authorization: Bearer &lt;YOUR_API_KEY&gt;" \
-  {{ nav.public_url }}/pulp/api/v3/status/
-
-curl -H "X-API-Key: &lt;YOUR_API_KEY&gt;" \
-  {{ nav.public_url }}/pulp/api/v3/repositories/file/file/</div>
+<div class="sys-tool-list">
+  <details class="disclosure" open>
+    <summary>Docker and Podman</summary>
+    <div class="disclosure-body">
+      <p class="sys-help">Give your API key the <span class="mono">docker:pull</span> and <span class="mono">docker:push</span> scopes.</p>
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>docker login {{ nav.docker_host }} -u {{ nav.user.pulp_username }} -p &lt;YOUR_API_KEY&gt;
+docker pull {{ nav.docker_host }}/my-namespace/my-image:latest
+docker tag local-image:v1 {{ nav.docker_host }}/my-namespace/my-image:v1
+docker push {{ nav.docker_host }}/my-namespace/my-image:v1</div>
+      <p class="sys-field-help">If this registry doesn't use HTTPS, add <span class="mono">"insecure-registries": ["{{ nav.docker_host }}"]</span> to <span class="mono">/etc/docker/daemon.json</span>.</p>
     </div>
-  </div>
+  </details>
 
-  <div class="card">
-    <div class="card-header"><h2>3. Rust / Cargo Sparse Registry</h2></div>
-    <div class="card-body">
+  <details class="disclosure">
+    <summary>Python (pip and uv)</summary>
+    <div class="disclosure-body">
+      <p class="sys-help">Install packages from a Python repository.</p>
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>pip install --index-url \
+  {{ nav.public_url }}/pypi/&lt;base_path&gt;/simple/ &lt;package&gt;</div>
+    </div>
+  </details>
+
+  <details class="disclosure">
+    <summary>Rust (Cargo)</summary>
+    <div class="disclosure-body">
+      <p class="sys-help">Add the registry to your Cargo config, then sign in and publish.</p>
       <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button># .cargo/config.toml
 [registries.pulp]
 index = "sparse+{{ nav.public_url }}/pulp/cargo/&lt;base_path&gt;/index/"
@@ -51,22 +48,12 @@ index = "sparse+{{ nav.public_url }}/pulp/cargo/&lt;base_path&gt;/index/"
 cargo login --registry pulp &lt;CARGO_TOKEN&gt;
 cargo publish --registry pulp</div>
     </div>
-  </div>
+  </details>
 
-  <div class="card">
-    <div class="card-header"><h2>4. Debian / APT</h2></div>
-    <div class="card-body">
-      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button># /etc/apt/sources.list.d/pulp.list
-deb {{ nav.public_url }}/pulp/content/&lt;base_path&gt;/ stable main
-
-# /etc/apt/auth.conf.d/pulp.conf
-machine {{ nav.docker_host }} login {{ nav.user.pulp_username }} password &lt;YOUR_API_KEY&gt;</div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card-header"><h2>5. Maven (POM / JAR)</h2></div>
-    <div class="card-body">
+  <details class="disclosure">
+    <summary>Maven</summary>
+    <div class="disclosure-body">
+      <p class="sys-help">Point Maven at the repository, then add your credentials to <span class="mono">~/.m2/settings.xml</span>.</p>
       <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>&lt;repository&gt;
   &lt;id&gt;pulp&lt;/id&gt;
   &lt;url&gt;{{ nav.public_url }}/pulp/content/&lt;base_path&gt;/&lt;/url&gt;
@@ -79,30 +66,38 @@ machine {{ nav.docker_host }} login {{ nav.user.pulp_username }} password &lt;YO
   &lt;password&gt;&lt;YOUR_API_KEY&gt;&lt;/password&gt;
 &lt;/server&gt;</div>
     </div>
-  </div>
+  </details>
 
-  <div class="card">
-    <div class="card-header"><h2>6. Python / pip &amp; uv</h2></div>
-    <div class="card-body">
-      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>pip install --index-url \
-  {{ nav.public_url }}/pypi/&lt;base_path&gt;/simple/ &lt;package&gt;</div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card-header"><h2>7. NPM / Yarn</h2></div>
-    <div class="card-body">
+  <details class="disclosure">
+    <summary>npm and Yarn</summary>
+    <div class="disclosure-body">
+      <p class="sys-help">Use this server as your package registry.</p>
       <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>npm config set registry {{ nav.public_url }}/pulp/content/&lt;base_path&gt;/</div>
     </div>
-  </div>
-</div>
+  </details>
 
-{% if oidc_enabled %}
-<div class="card">
-  <div class="card-header"><h2>OIDC / SSO Integration Active</h2></div>
-  <div class="card-body">
-    <p class="small muted">Users signed in via OIDC can mint personal API keys under <a href="/api-keys">User Tokens &amp; API Keys</a> so CLI tools (Docker, Cargo, Maven, APT, curl) authenticate as their Pulp username without needing a local Pulp password.</p>
-  </div>
+  <details class="disclosure">
+    <summary>Debian and Ubuntu (apt)</summary>
+    <div class="disclosure-body">
+      <p class="sys-help">Add a source list entry and store your credentials for the server.</p>
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button># /etc/apt/sources.list.d/pulp.list
+deb {{ nav.public_url }}/pulp/content/&lt;base_path&gt;/ stable main
+
+# /etc/apt/auth.conf.d/pulp.conf
+machine {{ nav.docker_host }} login {{ nav.user.pulp_username }} password &lt;YOUR_API_KEY&gt;</div>
+    </div>
+  </details>
+
+  <details class="disclosure">
+    <summary>curl and CI</summary>
+    <div class="disclosure-body">
+      <p class="sys-help">Call the Pulp API from scripts. Send the key as a bearer token or in an <span class="mono">X-API-Key</span> header.</p>
+      <div class="code-block"><button type="button" class="copy-btn" data-copy-code>Copy</button>curl -H "Authorization: Bearer &lt;YOUR_API_KEY&gt;" \
+  {{ nav.public_url }}/pulp/api/v3/status/
+
+curl -H "X-API-Key: &lt;YOUR_API_KEY&gt;" \
+  {{ nav.public_url }}/pulp/api/v3/repositories/file/file/</div>
+    </div>
+  </details>
 </div>
-{% endif %}
 {% endblock %}

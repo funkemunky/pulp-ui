@@ -1,59 +1,50 @@
 {% extends "base.html" %}
 {% block title %}Tasks{% endblock %}
 {% block content %}
-<nav class="nx-breadcrumb" aria-label="Breadcrumb">
-  <a href="/system">Administration</a>
-  <span aria-hidden="true">/</span>
-  <span aria-current="page">Tasks</span>
-</nav>
-
 <div class="nx-page-header">
   <div>
-    <h1>Pulp Tasks</h1>
-    <p>Background sync, upload, publish, and cleanup tasks ({{ total_count }} total). Auto-refreshes every 5 seconds via HTMX.</p>
+    <h1>Tasks</h1>
+    <p>Background work Pulp is doing, like syncing, publishing, and uploads.</p>
   </div>
   <div class="header-actions">
-    <form method="post" action="/tasks/purge" class="inline-form" data-confirm="Purge finished Pulp tasks?" data-confirm-action="Purge Tasks">
+    <form method="post" action="/tasks/purge" class="inline-form" data-confirm="Purge finished Pulp tasks?" data-confirm-action="Clear tasks">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-      <button type="submit" class="btn btn-secondary btn-sm">Purge Finished</button>
+      <button type="submit" class="btn btn-secondary">Clear finished</button>
     </form>
   </div>
 </div>
 
-<div class="card">
-  <form method="get" action="/tasks" class="nx-toolbar">
-    <select name="state" onchange="this.form.submit()" aria-label="Filter tasks by state">
-      <option value="all" {% if selected_state == "all" %}selected{% endif %}>All states</option>
-      <option value="running" {% if selected_state == "running" %}selected{% endif %}>Running</option>
-      <option value="waiting" {% if selected_state == "waiting" %}selected{% endif %}>Waiting</option>
-      <option value="completed" {% if selected_state == "completed" %}selected{% endif %}>Completed</option>
-      <option value="failed" {% if selected_state == "failed" %}selected{% endif %}>Failed</option>
-      <option value="canceled" {% if selected_state == "canceled" %}selected{% endif %}>Canceled</option>
-    </select>
-    <span class="nx-toolbar-spacer"></span>
-    <span class="xs muted">Live polling every 5s</span>
-  </form>
+<nav class="nx-pill-bar" aria-label="Filter tasks by state">
+  <a href="/tasks?state=all" class="nx-pill {% if selected_state == "all" %}active{% endif %}" {% if selected_state == "all" %}aria-current="page"{% endif %}>All</a>
+  <a href="/tasks?state=running" class="nx-pill {% if selected_state == "running" %}active{% endif %}" {% if selected_state == "running" %}aria-current="page"{% endif %}>Running</a>
+  <a href="/tasks?state=waiting" class="nx-pill {% if selected_state == "waiting" %}active{% endif %}" {% if selected_state == "waiting" %}aria-current="page"{% endif %}>Waiting</a>
+  <a href="/tasks?state=completed" class="nx-pill {% if selected_state == "completed" %}active{% endif %}" {% if selected_state == "completed" %}aria-current="page"{% endif %}>Completed</a>
+  <a href="/tasks?state=failed" class="nx-pill {% if selected_state == "failed" %}active{% endif %}" {% if selected_state == "failed" %}aria-current="page"{% endif %}>Failed</a>
+  <a href="/tasks?state=canceled" class="nx-pill {% if selected_state == "canceled" %}active{% endif %}" {% if selected_state == "canceled" %}aria-current="page"{% endif %}>Canceled</a>
+</nav>
 
+<div class="card">
   <div hx-get="/tasks/table?state={{ selected_state }}" hx-trigger="every 5s" hx-swap="innerHTML" aria-live="polite">
     {% if tasks.is_empty() %}
-    <div class="empty-state">No tasks matching state "{{ selected_state }}".</div>
+    <div class="empty-state">
+      <h3>No tasks to show</h3>
+      <p>Tasks appear here when Pulp syncs, publishes, or processes an upload. This list updates on its own.</p>
+    </div>
     {% else %}
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>Task Name</th><th>State</th><th>Started</th><th>Finished</th><th>Action</th></tr>
+          <tr><th>Task</th><th>State</th><th>Started</th><th class="actions"><span class="sr-only">Actions</span></th></tr>
         </thead>
         <tbody>
-          {% for t in tasks %}
+          {% for row in tasks %}
           <tr>
-            <td class="mono xs"><a href="/tasks/{{ t.id_str() }}">{{ t.name.as_deref().unwrap_or("task") }}</a></td>
-            <td><span class="badge state-{{ t.state_str() }}">{{ t.state_str() }}</span></td>
-            <td class="xs muted">{{ t.started_at.as_deref().unwrap_or("—") }}</td>
-            <td class="xs muted">{{ t.finished_at.as_deref().unwrap_or("—") }}</td>
-            <td>
-              <a href="/tasks/{{ t.id_str() }}" class="btn btn-secondary btn-xs">Details</a>
-              {% if !t.is_terminal() %}
-              <form method="post" action="/tasks/{{ t.id_str() }}/cancel" class="inline-form">
+            <td><a href="/tasks/{{ row.task.id_str() }}" title="{{ row.task.name.as_deref().unwrap_or("task") }}">{{ row.short_name }}</a></td>
+            <td><span class="badge state-{{ row.task.state_str() }}">{{ row.task.state_str() }}</span></td>
+            <td class="small muted">{{ row.when }}</td>
+            <td class="actions">
+              {% if !row.task.is_terminal() %}
+              <form method="post" action="/tasks/{{ row.task.id_str() }}/cancel" class="inline-form">
                 <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
                 <button type="submit" class="btn btn-danger btn-xs">Cancel</button>
               </form>

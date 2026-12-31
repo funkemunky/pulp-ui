@@ -4,64 +4,62 @@
 <nav class="nx-breadcrumb" aria-label="Breadcrumb">
   <a href="/tasks">Tasks</a>
   <span aria-hidden="true">/</span>
-  <span class="mono" aria-current="page">{{ task.id_str() }}</span>
+  <span aria-current="page">{{ short_name }}</span>
 </nav>
 
 <div class="nx-page-header">
   <div>
-    <h1>{{ task.name.as_deref().unwrap_or("Pulp Task") }}</h1>
-    <p class="mono xs muted">{{ task.pulp_href }}</p>
+    <h1>{{ short_name }}</h1>
+    <p class="mono xs muted" title="{{ task.name.as_deref().unwrap_or("task") }}">{{ task.name.as_deref().unwrap_or("task") }}</p>
   </div>
   <div class="header-actions">
-    <span class="badge state-{{ task.state_str() }}">{{ task.state_str() }}</span>
     {% if !task.is_terminal() %}
     <form method="post" action="/tasks/{{ task.id_str() }}/cancel" class="inline-form">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
-      <button type="submit" class="btn btn-danger btn-sm">Cancel Task</button>
+      <button type="submit" class="btn btn-danger">Cancel task</button>
     </form>
     {% endif %}
-    <a href="/tasks" class="btn btn-secondary btn-sm">← All Tasks</a>
-  </div>
-</div>
-
-<div class="card">
-  <div class="card-body">
-    <div class="form-row">
-      <div><span class="muted xs">Created</span><div class="mono xs">{{ task.pulp_created.as_deref().unwrap_or("—") }}</div></div>
-      <div><span class="muted xs">Started</span><div class="mono xs">{{ task.started_at.as_deref().unwrap_or("—") }}</div></div>
-      <div><span class="muted xs">Finished</span><div class="mono xs">{{ task.finished_at.as_deref().unwrap_or("—") }}</div></div>
-    </div>
   </div>
 </div>
 
 {% if !error_text.is_empty() %}
-<div class="card">
-  <div class="card-header"><h2>Error Details</h2></div>
-  <div class="card-body">
-    <div class="code-block" style="color:#fca5a5;">{{ error_text }}</div>
-  </div>
+<div class="alert alert-error" role="alert">
+  <strong>This task failed.</strong>
+  <div class="mono small mt-1">{{ error_text }}</div>
 </div>
 {% endif %}
 
 <div class="card">
-  <div class="card-header"><h2>Created Resources ({{ task.created_resources.len() }})</h2></div>
   <div class="card-body">
-    {% if task.created_resources.is_empty() %}
-    <p class="muted small">None.</p>
-    {% else %}
-    <ul style="list-style:none;">
-      {% for r in task.created_resources %}
-      <li class="mono xs" style="padding:4px 0;"><a href="{{ r }}" target="_blank" rel="noopener noreferrer">{{ r }}</a></li>
-      {% endfor %}
-    </ul>
-    {% endif %}
+    <table class="nx-kv-table">
+      <tbody>
+        <tr><th scope="row">State</th><td><span class="badge state-{{ task.state_str() }}">{{ task.state_str() }}</span></td></tr>
+        <tr><th scope="row">Created</th><td>{{ created }}</td></tr>
+        <tr><th scope="row">Started</th><td>{{ started }}</td></tr>
+        <tr><th scope="row">Finished</th><td>{{ finished }}</td></tr>
+        <tr><th scope="row">Task ID</th><td class="mono xs">{{ task.id_str() }}</td></tr>
+      </tbody>
+    </table>
   </div>
 </div>
 
+{% if !task.created_resources.is_empty() %}
 <div class="card">
-  <div class="card-header"><h2>Progress Reports</h2></div>
+  <div class="card-header"><h2>Created resources</h2></div>
   <div class="card-body">
-    <div class="code-block">{{ progress_json }}</div>
+    <ul class="stack">
+      {% for r in task.created_resources %}
+      <li class="mono xs"><a href="{{ r }}" target="_blank" rel="noopener noreferrer">{{ r }}</a></li>
+      {% endfor %}
+    </ul>
   </div>
 </div>
+{% endif %}
+
+<details class="disclosure">
+  <summary>Raw progress details</summary>
+  <div class="disclosure-body">
+    <div class="code-block">{{ progress_json }}</div>
+  </div>
+</details>
 {% endblock %}

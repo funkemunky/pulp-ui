@@ -18,7 +18,32 @@ use crate::AppState;
 pub struct ScopeOption {
     pub value: &'static str,
     pub label: &'static str,
+    pub description: &'static str,
     pub default_checked: bool,
+}
+
+fn scope_title(scope: Scope) -> &'static str {
+    match scope {
+        Scope::All => "Full access",
+        Scope::ApiRead => "Read API",
+        Scope::ApiWrite => "Write API",
+        Scope::DockerPull => "Pull images",
+        Scope::DockerPush => "Push images",
+        Scope::ContentRead => "Download packages",
+        Scope::ContentWrite => "Publish packages",
+    }
+}
+
+fn scope_description(scope: Scope) -> &'static str {
+    match scope {
+        Scope::All => "Full access to everything this account can do",
+        Scope::ApiRead => "Read repositories, tasks and other data through the API",
+        Scope::ApiWrite => "Create, change and delete things through the API",
+        Scope::DockerPull => "Pull container images",
+        Scope::DockerPush => "Push container images",
+        Scope::ContentRead => "Download packages (APT, Cargo, Maven, PyPI, npm, RPM)",
+        Scope::ContentWrite => "Publish and upload packages",
+    }
 }
 
 #[derive(Template)]
@@ -121,7 +146,8 @@ async fn render_api_keys_page(
         .iter()
         .map(|s| ScopeOption {
             value: s.as_str(),
-            label: s.label(),
+            label: scope_title(*s),
+            description: scope_description(*s),
             default_checked: matches!(
                 s,
                 Scope::ApiRead | Scope::DockerPull | Scope::DockerPush | Scope::ContentRead

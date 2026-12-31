@@ -1,47 +1,33 @@
 {% extends "base.html" %}
-{% block title %}Upload Component{% endblock %}
+{% block title %}Upload{% endblock %}
 {% block content %}
+{% if !show_repo_picker %}
 <nav class="nx-breadcrumb" aria-label="Breadcrumb">
-  <a href="/">Welcome</a>
-  <span aria-hidden="true">/</span>
-  {% if show_repo_picker %}
-  <span aria-current="page">Upload</span>
-  {% else %}
   <a href="/artifacts/upload">Upload</a>
   <span aria-hidden="true">/</span>
-  <span aria-current="page">{% if is_maven_mode %}Maven 2{% else %}Package Upload{% endif %}</span>
-  {% endif %}
+  <span aria-current="page">{% if is_maven_mode %}Maven{% else %}Files{% endif %}</span>
 </nav>
+{% endif %}
 
 <div class="nx-page-header">
   <div>
-    <h1>
-      {% if show_repo_picker %}
-        Upload Component
-      {% else if is_maven_mode %}
-        Upload Maven 2 Component
-      {% else %}
-        Upload Component / Artifact
-      {% endif %}
-    </h1>
-    <p>
-      {% if show_repo_picker %}
-        Select a repository to upload components to, or use the generic raw artifact uploader.
-      {% else if is_maven_mode %}
-        Upload one or more Maven assets (JAR, POM, sources, javadoc, classifiers) under shared GAV coordinates.
-      {% else %}
-        Upload packages or files to any Pulp repository type. Large files automatically use Pulp's Chunked Upload API.
-      {% endif %}
-    </p>
+    {% if show_repo_picker %}
+    <h1>Upload</h1>
+    <p>Pick a repository, then add the files you want to publish.</p>
+    {% else if is_maven_mode %}
+    <h1>{% if !maven_form.selected_repo_name.is_empty() %}Upload to {{ maven_form.selected_repo_name }}{% else %}Upload Maven files{% endif %}</h1>
+    <p>Add one or more files that share the same Maven coordinates.</p>
+    {% else %}
+    <h1>Upload a file</h1>
+    <p>Add a package or file to a repository. Large files are uploaded in chunks automatically.</p>
+    {% endif %}
   </div>
   <div class="header-actions">
-    {% if !show_repo_picker %}
-    <a href="/artifacts/upload" class="btn btn-secondary btn-sm">← Change repository</a>
-    {% endif %}
     {% if show_repo_picker %}
-    <a href="/artifacts/upload?mode=generic" class="btn btn-secondary btn-sm">Generic / Raw Artifact Upload</a>
+    <a href="/artifacts/upload?mode=generic" class="btn btn-secondary">Upload without a repository</a>
+    {% else %}
+    <a href="/artifacts/upload" class="btn btn-secondary">Change repository</a>
     {% endif %}
-    <a href="/artifacts" class="btn btn-secondary btn-sm">Blob Store / Artifacts</a>
   </div>
 </div>
 
@@ -50,32 +36,26 @@
 {% endif %}
 
 {% if show_repo_picker %}
-<div class="card">
+<div class="card" role="region" aria-label="Choose a repository to upload to">
   <div class="card-header">
-    <h2>Select a Repository to Upload To</h2>
-    <span class="xs muted">Choose any repository below to open its format-specific upload form</span>
+    <h2>1. Choose a repository</h2>
   </div>
   <div class="nx-toolbar">
     <select id="upload-picker-format" aria-label="Filter repositories by format">
       <option value="all">All formats</option>
       {% for p in plugins %}
         {% if p.installed && !p.is_container() %}
-        <option value="{{ p.id }}">{{ p.short_badge }} · {{ p.display_name }}</option>
+        <option value="{{ p.id }}">{{ p.display_name }}</option>
         {% endif %}
       {% endfor %}
     </select>
-    <input id="upload-picker-search" type="text" class="nx-toolbar-input" aria-label="Filter repositories by name" placeholder="Filter repositories by name...">
-    <span class="nx-toolbar-spacer"></span>
-    <a href="/artifacts/upload?mode=generic" class="btn btn-secondary btn-sm">Upload without repository →</a>
+    <input id="upload-picker-search" type="text" class="nx-toolbar-input" aria-label="Filter repositories by name" placeholder="Search by name">
   </div>
 
   {% if repos.is_empty() %}
   <div class="empty-state">
-    <p>No repositories available yet.</p>
-    <p style="margin-top:10px;">
-      <a href="/repositories/new" class="btn btn-primary btn-sm">+ Create Repository</a>
-      <a href="/artifacts/upload?mode=generic" class="btn btn-secondary btn-sm">Generic Upload</a>
-    </p>
+    <p>No repositories yet. Create one first, then come back to upload files.</p>
+    <a href="/repositories/new" class="btn btn-primary">Create repository</a>
   </div>
   {% else %}
   <div class="table-wrap">
@@ -85,7 +65,7 @@
           <th>Name</th>
           <th>Format</th>
           <th>Type</th>
-          <th>Action</th>
+          <th class="actions"><span class="sr-only">Action</span></th>
         </tr>
       </thead>
       <tbody>
@@ -100,13 +80,10 @@
                 {% endif %}
               {% endif %}
             </td>
-            <td>
-              <span class="badge badge-{{ r.plugin_color }}">{{ r.plugin_badge }}</span>
-              <span class="mono xs muted" style="margin-left:4px;">{{ r.format_name() }}</span>
-            </td>
-            <td><span class="badge state-{{ r.type_label() }}">{{ r.type_label() }}</span></td>
-            <td>
-              <a href="/artifacts/upload?plugin={{ r.plugin_id }}&repo={{ r.pulp_href }}" class="btn btn-primary btn-xs">Upload →</a>
+            <td><span class="badge badge-{{ r.plugin_color }}">{{ r.plugin_badge }}</span></td>
+            <td class="muted">{{ r.type_label() }}</td>
+            <td class="actions">
+              <a href="/artifacts/upload?plugin={{ r.plugin_id }}&repo={{ r.pulp_href }}" class="btn btn-secondary btn-xs">Select</a>
             </td>
           </tr>
           {% endif %}
@@ -119,31 +96,27 @@
 {% else if is_maven_mode %}
 
   {% if let Some(res) = maven_result %}
-  <div class="secret-box">
-    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+  <div class="card">
+    <div class="card-header">
       <div>
-        <strong>{{ res.message }}</strong>
-        <div class="xs muted" style="margin-top:4px;">
-          Coordinates: <span class="mono">{{ res.group_id }}:{{ res.artifact_id }}:{{ res.version }}</span>
-          {% if res.generated_pom %} · <span class="badge badge-purple">POM Generated</span>{% endif %}
-        </div>
+        <h2>{{ res.message }}</h2>
+        <p class="small muted"><span class="mono">{{ res.group_id }}:{{ res.artifact_id }}:{{ res.version }}</span>{% if res.generated_pom %} · A POM file was generated for you.{% endif %}</p>
       </div>
       <div class="header-actions">
         {% if let Some(burl) = res.browse_url %}
-        <a class="btn btn-primary btn-sm" href="{{ burl }}">View it now →</a>
+        <a class="btn btn-primary" href="{{ burl }}">View it now</a>
         {% endif %}
         {% if let Some(tid) = res.task_id %}
-        <a class="btn btn-secondary btn-sm" href="/tasks/{{ tid }}">Inspect Pulp Task →</a>
+        <a class="btn btn-secondary" href="/tasks/{{ tid }}">View task</a>
         {% endif %}
       </div>
     </div>
-
-    <div class="table-wrap" style="margin-top:12px; background:var(--bg-surface); border:1px solid var(--border); border-radius:var(--radius);">
+    <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Asset</th>
-            <th>Maven Path</th>
+            <th>File</th>
+            <th>Path</th>
             <th>Size</th>
             <th>SHA-256</th>
           </tr>
@@ -152,19 +125,14 @@
           {% for a in res.assets %}
           <tr>
             <td>
-              <strong class="mono xs">{{ a.filename }}</strong>
-              {% if a.generated %}
-              <span class="badge badge-purple" style="margin-left:4px;">Generated</span>
-              {% endif %}
-              {% if !a.classifier.is_empty() %}
-              <span class="badge badge-slate" style="margin-left:4px;">{{ a.classifier }}</span>
-              {% endif %}
+              <span class="mono xs">{{ a.filename }}</span>
+              {% if a.generated %}<span class="small muted">Generated</span>{% endif %}
             </td>
             <td class="mono xs muted">{{ a.relative_path }}</td>
-            <td class="xs">{{ a.size_human }}</td>
+            <td class="small">{{ a.size_human }}</td>
             <td>
               <span class="mono xs truncate-hash" title="{{ a.sha256 }}">{{ a.sha256 }}</span>
-              <button type="button" class="btn btn-secondary btn-xs" data-copy="{{ a.sha256 }}">Copy</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-copy="{{ a.sha256 }}">Copy</button>
             </td>
           </tr>
           {% endfor %}
@@ -174,16 +142,9 @@
   </div>
   {% endif %}
 
-  <div class="card" style="max-width: 920px;">
+  <div class="card upload-card">
     <div class="card-header">
-      <h2>
-        <span class="badge badge-purple">MVN</span>
-        <span>Upload Maven 2 Assets</span>
-        {% if !maven_form.selected_repo_name.is_empty() %}
-        <span class="muted xs" style="font-weight:500;">→ {{ maven_form.selected_repo_name }}</span>
-        {% endif %}
-      </h2>
-      <span class="xs muted">Sonatype Nexus 3 workflow</span>
+      <h2>2. Add files</h2>
     </div>
     <div class="card-body">
       {% include "maven_upload_form_partial.html" %}
@@ -193,99 +154,113 @@
 {% else %}
 
 {% if let Some(msg) = result_message %}
-<div class="secret-box">
-  <strong>{{ msg }}</strong>
-  {% if let Some(sha) = result_sha256 %}
-  <div class="xs muted" style="margin-top:6px;">SHA-256: <span class="mono">{{ sha }}</span></div>
-  {% endif %}
-  {% if let Some(href) = result_artifact_href %}
-  <div class="xs muted">Artifact: <span class="mono">{{ href }}</span></div>
-  {% endif %}
-  {% if let Some(tid) = result_task_id %}
-  <div style="margin-top:10px;"><a class="btn btn-primary btn-sm" href="/tasks/{{ tid }}">Inspect Pulp Task →</a></div>
+<div class="card">
+  <div class="card-header">
+    <h2>{{ msg }}</h2>
+    {% if let Some(tid) = result_task_id %}
+    <div class="header-actions"><a class="btn btn-secondary" href="/tasks/{{ tid }}">View task</a></div>
+    {% endif %}
+  </div>
+  {% if result_sha256.is_some() || result_artifact_href.is_some() %}
+  <div class="card-body stack">
+    {% if let Some(sha) = result_sha256 %}
+    <div class="small muted">SHA-256 <span class="mono">{{ sha }}</span></div>
+    {% endif %}
+    {% if let Some(href) = result_artifact_href %}
+    <div class="small muted">Artifact <span class="mono">{{ href }}</span></div>
+    {% endif %}
+  </div>
   {% endif %}
 </div>
 {% endif %}
 
-<div class="card" style="max-width: 780px;">
-  <div class="card-header"><h2>Upload Package Details</h2></div>
+<div class="card upload-card">
+  <div class="card-header"><h2>2. Add files</h2></div>
   <div class="card-body">
     <form method="post" action="/artifacts/upload" enctype="multipart/form-data">
       <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
 
       <div class="form-row">
         <div class="form-group">
-          <label for="upload-plugin-select">Package / Plugin Format</label>
+          <label for="upload-plugin-select">Format</label>
           <select id="upload-plugin-select" name="plugin_id">
-            <option value="">Raw Artifact Only (no content unit)</option>
+            <option value="">Plain file (no package format)</option>
             {% for p in plugins %}
-            <option value="{{ p.id }}" {% if selected_plugin == p.id %}selected{% endif %}>[{{ p.short_badge }}] {{ p.display_name }}</option>
+            <option value="{{ p.id }}" {% if selected_plugin == p.id %}selected{% endif %}>{{ p.display_name }}</option>
             {% endfor %}
           </select>
         </div>
         <div class="form-group">
-          <label for="upload-repo-select">Target Repository (optional)</label>
+          <label for="upload-repo-select">Repository <span class="muted">(optional)</span></label>
           <select id="upload-repo-select" name="repository">
-            <option value="">None (upload artifact/content only)</option>
+            <option value="">None, just store the file</option>
             {% for r in repos %}
-            <option value="{{ r.plugin_id }}::{{ r.pulp_href }}" {% if selected_repo == r.pulp_href %}selected{% endif %}>[{{ r.plugin_badge }}] {{ r.name }}</option>
+            <option value="{{ r.plugin_id }}::{{ r.pulp_href }}" {% if selected_repo == r.pulp_href %}selected{% endif %}>{{ r.name }} ({{ r.plugin_badge }})</option>
             {% endfor %}
           </select>
         </div>
       </div>
 
       <div class="form-group">
-        <div id="file-dropzone" class="dropzone" role="button" tabindex="0" aria-label="Choose or drop a package file to upload">
-          <strong>Drag &amp; drop a package file here, or click to select</strong>
-          <div class="muted xs" style="margin-top:4px;">Supports .deb, .pom, .jar, .rpm, .whl, .tar.gz, .tgz, .crate, .gem, ISOs, and generic binaries</div>
-          <div id="file-selected-label" class="mono xs" style="margin-top:10px; color:var(--primary);"></div>
+        <div id="file-dropzone" class="dropzone" role="button" tabindex="0" aria-label="Choose or drop a file to upload">
+          <strong>Drop a file here, or click to choose one</strong>
+          <div class="small muted">Any package or file type works.</div>
+          <div id="file-selected-label" class="mono small upload-selected"></div>
           <input id="file-input" type="file" name="file" required class="sr-only">
         </div>
       </div>
 
       <div class="form-row hidden" data-plugin-field="maven">
         <div class="form-group">
-          <label for="up-mvn-group">Maven Group ID</label>
+          <label for="up-mvn-group">Group ID</label>
           <input id="up-mvn-group" type="text" name="group_id" placeholder="com.example">
         </div>
         <div class="form-group">
-          <label for="up-mvn-artifact">Maven Artifact ID</label>
+          <label for="up-mvn-artifact">Artifact ID</label>
           <input id="up-mvn-artifact" type="text" name="artifact_id" placeholder="my-app">
         </div>
         <div class="form-group">
-          <label for="up-mvn-version">Maven Version</label>
+          <label for="up-mvn-version">Version</label>
           <input id="up-mvn-version" type="text" name="version" placeholder="1.0.0">
         </div>
       </div>
 
       <div class="form-row hidden" data-plugin-field="deb">
         <div class="form-group">
-          <label for="up-deb-dist">APT Distribution</label>
-          <input id="up-deb-dist" type="text" name="deb_distribution" placeholder="bookworm / noble">
+          <label for="up-deb-dist">APT distribution</label>
+          <input id="up-deb-dist" type="text" name="deb_distribution" placeholder="bookworm">
         </div>
         <div class="form-group">
-          <label for="up-deb-comp">APT Component</label>
+          <label for="up-deb-comp">APT component</label>
           <input id="up-deb-comp" type="text" name="deb_component" placeholder="main">
         </div>
       </div>
 
-      <div class="form-group hidden" data-plugin-field="file,python,npm,maven,deb">
-        <label for="up-rel-path">Relative Path (optional)</label>
-        <input id="up-rel-path" type="text" name="relative_path" placeholder="e.g. path/to/package.ext (defaults to filename or Maven GAV)">
-      </div>
-
-      <div class="form-group">
-        <label for="up-extra-json">Extra Plugin JSON Fields (optional)</label>
-        <textarea id="up-extra-json" name="extra_json" rows="2" class="mono" placeholder='{"key": "value"}'></textarea>
-      </div>
-
       <div class="hidden" data-plugin-field="container">
         <div class="alert alert-info">
-          Docker/OCI images must be pushed via <span class="mono">docker push {{ nav.docker_host }}/&lt;repo&gt;:&lt;tag&gt;</span>. See <a href="/system/client-setup">Client Setup</a>.
+          Container images are pushed with <span class="mono">docker push {{ nav.docker_host }}/&lt;repo&gt;:&lt;tag&gt;</span>. See <a href="/system/client-setup">Set up your tools</a>.
         </div>
       </div>
 
-      <button type="submit" class="btn btn-primary">Upload Artifact</button>
+      <details class="disclosure">
+        <summary>More options <span class="muted">· optional</span></summary>
+        <div class="disclosure-body">
+          <div class="form-group hidden" data-plugin-field="file,python,npm,maven,deb">
+            <label for="up-rel-path">Path in repository</label>
+            <input id="up-rel-path" type="text" name="relative_path" placeholder="path/to/package.ext">
+            <div class="hint">Defaults to the file name.</div>
+          </div>
+          <div class="form-group">
+            <label for="up-extra-json">Extra fields as JSON</label>
+            <textarea id="up-extra-json" name="extra_json" rows="2" class="mono" placeholder='{"key": "value"}'></textarea>
+            <div class="hint">Passed to Pulp when the package is created. Most uploads don't need this.</div>
+          </div>
+        </div>
+      </details>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Upload</button>
+      </div>
     </form>
   </div>
 </div>

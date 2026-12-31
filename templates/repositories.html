@@ -1,49 +1,39 @@
 {% extends "base.html" %}
 {% block title %}Repositories{% endblock %}
 {% block content %}
-<nav class="nx-breadcrumb" aria-label="Breadcrumb">
-  <a href="/repositories">Administration</a>
-  <span aria-hidden="true">/</span>
-  <span>Repository</span>
-  <span aria-hidden="true">/</span>
-  <span aria-current="page">Repositories</span>
-</nav>
-
 <div class="nx-page-header">
   <div>
     <h1>Repositories</h1>
-    <p>Create, configure, sync, publish, and manage repositories across every Pulp 3 plugin.</p>
+    <p>Where your packages and images are stored.</p>
   </div>
   <div class="header-actions">
-    <a href="/browse" class="btn btn-secondary">Browse Trees</a>
-    <a href="/artifacts/upload" class="btn btn-secondary">Upload Artifact</a>
-    <a href="/repositories/new" class="btn btn-primary">+ Create Repository</a>
+    <a href="/repositories/new" class="btn btn-primary">Create repository</a>
   </div>
 </div>
 
 <div class="card">
   <form method="get" action="/repositories" class="nx-toolbar">
-    <select name="plugin" onchange="this.form.submit()" aria-label="Filter by repository format">
-      <option value="all" {% if selected_plugin == "all" %}selected{% endif %}>All repository formats</option>
+    <select name="plugin" onchange="this.form.submit()" aria-label="Filter by format">
+      <option value="all" {% if selected_plugin == "all" %}selected{% endif %}>All formats</option>
       {% for p in all_plugins %}
-      <option value="{{ p.id }}" {% if selected_plugin == p.id %}selected{% endif %}>
-        {{ p.short_badge }} · {{ p.display_name }}
-      </option>
+      <option value="{{ p.id }}" {% if selected_plugin == p.id %}selected{% endif %}>{{ p.display_name }}</option>
       {% endfor %}
     </select>
-    <input type="text" name="q" value="{{ search }}" class="nx-toolbar-input" aria-label="Filter repository name" placeholder="Filter repository name...">
+    <input type="text" name="q" value="{{ search }}" class="nx-toolbar-input" aria-label="Filter repository name" placeholder="Search by name">
     <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
     {% if selected_plugin != "all" || !search.is_empty() %}
-    <a href="/repositories" class="btn btn-secondary btn-sm">Clear</a>
+    <a href="/repositories" class="btn btn-ghost btn-sm">Clear</a>
     {% endif %}
-    <span class="nx-toolbar-spacer"></span>
-    <span class="small muted"><strong>{{ repos.len() }}</strong> repositories</span>
   </form>
 
   {% if repos.is_empty() %}
   <div class="empty-state">
-    <p>No repositories matched your filter.</p>
-    <p style="margin-top: 10px;"><a href="/repositories/new" class="btn btn-primary btn-sm">Create your first repository</a></p>
+    {% if selected_plugin != "all" || !search.is_empty() %}
+    <p>No repositories match your filter.</p>
+    {% else %}
+    <p>No repositories yet. A repository holds the packages or images you publish or mirror.</p>
+    <a href="/repositories/new" class="btn btn-primary">Create repository</a>
+    {% endif %}
   </div>
   {% else %}
   <div class="table-wrap">
@@ -51,12 +41,10 @@
       <thead>
         <tr>
           <th>Name</th>
-          <th>Type</th>
           <th>Format</th>
-          <th>Status</th>
           <th>URL</th>
-          <th>Version</th>
-          <th>Actions</th>
+          <th>Latest version</th>
+          <th class="actions"><span class="sr-only">Actions</span></th>
         </tr>
       </thead>
       <tbody>
@@ -65,15 +53,13 @@
           <td>
             <a href="{{ r.manage_url() }}"><strong>{{ r.name }}</strong></a>
             {% if let Some(desc) = r.description %}
-              {% if !desc.is_empty() %}<div class="xs muted">{{ desc }}</div>{% endif %}
+              {% if !desc.is_empty() %}<div class="small muted">{{ desc }}</div>{% endif %}
             {% endif %}
           </td>
-          <td><span class="badge state-{{ r.type_label() }}">{{ r.type_label() }}</span></td>
           <td>
             <span class="badge badge-{{ r.plugin_color }}">{{ r.plugin_badge }}</span>
-            <span class="mono xs muted" style="margin-left:4px;">{{ r.format_name() }}</span>
+            <span class="small muted">{{ r.format_name() }}</span>
           </td>
-          <td><span class="badge state-online">Online</span></td>
           <td>
             {% if !r.distribution_url.is_empty() %}
             <button
@@ -85,14 +71,12 @@
               data-url-modal-hint="Distribution base path: {{ r.distribution_base_path }}"
             >Copy URL</button>
             {% else %}
-            <span class="xs subtle">—</span>
+            <span class="subtle">None</span>
             {% endif %}
           </td>
-          <td><span class="badge badge-slate">{{ r.latest_version_label() }}</span></td>
-          <td>
+          <td>{{ r.latest_version_label() }}</td>
+          <td class="actions">
             <a class="btn btn-secondary btn-xs" href="{{ r.browse_url() }}">Browse</a>
-            <a class="btn btn-primary btn-xs" href="{{ r.manage_url() }}">Manage</a>
-            <a class="btn btn-secondary btn-xs" href="{{ r.manage_url() }}?tab=upload">Upload</a>
           </td>
         </tr>
         {% endfor %}

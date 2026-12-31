@@ -34,6 +34,12 @@ struct BrowseIndexTemplate {
     search: String,
 }
 
+impl BrowseIndexTemplate {
+    pub fn urlenc(&self, s: &str) -> String {
+        urlencoding::encode(s).into_owned()
+    }
+}
+
 #[derive(Deserialize)]
 pub struct BrowseRepoQuery {
     pub version: Option<String>,
@@ -77,7 +83,6 @@ struct BrowseRepoTemplate {
     has_next: bool,
     prev_page: usize,
     next_page: usize,
-    is_push_repo: bool,
 }
 
 impl BrowseRepoTemplate {
@@ -429,7 +434,6 @@ pub async fn browse_repository(
         has_next: page < total_pages,
         prev_page: page.saturating_sub(1).max(1),
         next_page: page + 1,
-        is_push_repo,
     })
     .into_response())
 }
