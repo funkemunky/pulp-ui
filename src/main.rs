@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use pulp_ui::config::{Config, LogFormat};
 use pulp_ui::db::Store;
-use pulp_ui::pulp::CacheWarmer;
+use pulp_ui::pulp::{CacheWarmer, SyncScheduler};
 use pulp_ui::{build_router, AppState};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -77,6 +77,15 @@ async fn main() -> Result<()> {
                     .list_public_repositories(None, None, &config_warmup.public_url, &docker_host)
                     .await;
             }
+        });
+    }
+
+    // Cron-scheduled repository syncs (safe with multiple replicas: runs are claimed in the DB).
+    if config.sync_scheduler_enabled {
+        let scheduler = SyncScheduler::new(store.clone(), state.pulp.clone());
+        let tick = config.sync_scheduler_tick_secs;
+        tokio::spawn(async move {
+            scheduler.run_periodic(tick).await;
         });
     }
 

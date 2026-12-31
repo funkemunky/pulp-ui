@@ -167,6 +167,8 @@ helm upgrade --install pulp-ui deploy/helm/pulp-ui \
 | `PULP_ADMIN_USERNAME` | — | Optional Pulp admin/service account for OIDC auto-provisioning |
 | `PULP_ADMIN_PASSWORD` | — | Optional Pulp admin/service account password |
 | `PULP_DEFAULT_DOMAIN` | `default` | Default Pulp domain |
+| `SYNC_SCHEDULER_ENABLED` | `true` | Run cron-scheduled repository syncs (set on the repository Sync tab) |
+| `SYNC_SCHEDULER_TICK_SECONDS` | `30` | How often the scheduler checks for due syncs |
 | `SESSION_SECRET` | *(auto-generated)* | Secret for AES-256-GCM credential encryption (set persistently in prod!) |
 | `SESSION_TTL_HOURS` | `24` | Browser session lifetime |
 | `COOKIE_SECURE` | `true` for https | Set `Secure` flag on session cookie |

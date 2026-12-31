@@ -1,7 +1,9 @@
 pub mod auth_strategy;
 pub mod client;
+pub mod cron;
 pub mod maven;
 pub mod plugins;
+pub mod scheduler;
 pub mod tree;
 pub mod types;
 pub mod upload;
@@ -19,4 +21,6 @@ pub use plugins::{builtin_plugins, discover_plugins, id_from_href, maven_relativ
 pub use tree::{build_content_tree, file_badge};
 pub use types::*;
 pub use upload::{upload_artifact_to_repo, upload_maven_component, UploadMetadata, UploadOutcome};
+pub use cron::{cron_templates, find_cron_template, CronSchedule, CronTemplate};
+pub use scheduler::{ScheduledRunOutcome, SyncScheduler};
 pub use warmer::CacheWarmer;

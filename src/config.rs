@@ -101,6 +101,8 @@ pub struct Config {
     pub public_catalog_cache_ttl_secs: u64,
     pub cache_warm_interval_secs: u64,
     pub cache_warm_enabled: bool,
+    pub sync_scheduler_enabled: bool,
+    pub sync_scheduler_tick_secs: u64,
 
     // Sessions & auth
     pub session_secret: String,
@@ -169,6 +171,8 @@ impl fmt::Debug for Config {
             )
             .field("cache_warm_interval_secs", &self.cache_warm_interval_secs)
             .field("cache_warm_enabled", &self.cache_warm_enabled)
+            .field("sync_scheduler_enabled", &self.sync_scheduler_enabled)
+            .field("sync_scheduler_tick_secs", &self.sync_scheduler_tick_secs)
             .field("session_secret", &"[REDACTED]")
             .field("session_ttl_hours", &self.session_ttl_hours)
             .field("cookie_secure", &self.cookie_secure)
@@ -262,6 +266,8 @@ impl Config {
         let public_catalog_cache_ttl_secs = env_parse("PULP_PUBLIC_CATALOG_CACHE_TTL_SECONDS", 30u64)?;
         let cache_warm_interval_secs = env_parse("PULP_CACHE_WARM_INTERVAL_SECONDS", 120u64)?;
         let cache_warm_enabled = env_bool("PULP_CACHE_WARM_ENABLED", true);
+        let sync_scheduler_enabled = env_bool("SYNC_SCHEDULER_ENABLED", true);
+        let sync_scheduler_tick_secs = env_parse("SYNC_SCHEDULER_TICK_SECONDS", 30u64)?;
 
         let (session_secret, session_secret_generated) = match env_opt("SESSION_SECRET") {
             Some(s) if s.len() >= 16 => (s, false),
@@ -352,6 +358,8 @@ impl Config {
             public_catalog_cache_ttl_secs,
             cache_warm_interval_secs,
             cache_warm_enabled,
+            sync_scheduler_enabled,
+            sync_scheduler_tick_secs,
             session_secret,
             session_secret_generated,
             session_ttl_hours,
@@ -426,6 +434,8 @@ impl Config {
             public_catalog_cache_ttl_secs: 30,
             cache_warm_interval_secs: 120,
             cache_warm_enabled: false,
+            sync_scheduler_enabled: false,
+            sync_scheduler_tick_secs: 30,
             session_secret: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
             session_secret_generated: false,
             session_ttl_hours: 24,

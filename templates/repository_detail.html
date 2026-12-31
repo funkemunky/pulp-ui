@@ -315,6 +315,108 @@ docker push {{ nav.docker_host }}/{{ primary_dist_base_path }}:latest</div>
   </div>
   {% endif %}
 </div>
+
+{% if can_schedule %}
+<div class="card mt-4" id="sync-schedules">
+  <div class="card-header"><h2>Scheduled syncs</h2></div>
+  <div class="card-body">
+    <p class="help">Keep this repository up to date by syncing on a schedule. Times are in UTC, and syncs run with your Pulp permissions.</p>
+    <details class="disclosure" {% if sync_schedules.is_empty() %}open{% endif %}>
+      <summary>Add schedule</summary>
+      <div class="disclosure-body">
+        <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/schedules" data-cron-form>
+          <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+          <div class="form-row">
+            <div class="form-group">
+              <label for="sched-template">How often</label>
+              <select id="sched-template" name="template" data-cron-template>
+                {% for t in cron_templates %}
+                <option value="{{ t.key }}" data-cron-expr="{{ t.expr }}" {% if t.key == "nightly" %}selected{% endif %}>{{ t.label }}</option>
+                {% endfor %}
+                <option value="custom">Custom (cron expression)</option>
+              </select>
+            </div>
+            <div class="form-group" data-cron-custom>
+              <label for="sched-cron">Cron expression</label>
+              <input id="sched-cron" type="text" name="cron" class="mono" placeholder="0 2 * * *" autocomplete="off" spellcheck="false" aria-describedby="sched-cron-help">
+              <p id="sched-cron-help" class="help">Minute, hour, day of month, month, day of week. At least 15 minutes between runs.</p>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="sched-remote">Remote</label>
+            <select id="sched-remote" name="remote">
+              <option value="">Use this repository's default remote{% if !repo_remote_name.is_empty() %} ({{ repo_remote_name }}){% endif %}</option>
+              {% for rem in available_remotes %}
+              <option value="{{ rem.pulp_href }}">{{ rem.name }} ({{ rem.url }})</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="checkbox-row">
+              <input type="checkbox" name="mirror">
+              <span>Mirror exactly (remove local content that is not on the remote)</span>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-secondary">Add schedule</button>
+          </div>
+        </form>
+      </div>
+    </details>
+  </div>
+  {% if sync_schedules.is_empty() %}
+  <div class="empty-state"><p>No schedules yet. This repository only syncs when you start one.</p></div>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Schedule</th><th>Remote</th><th>Next run</th><th>Last run</th><th class="actions"><span class="sr-only">Actions</span></th></tr>
+      </thead>
+      <tbody>
+        {% for s in sync_schedules %}
+        <tr>
+          <td>
+            <strong>{{ s.description }}</strong>
+            <div class="mono xs muted">{{ s.cron_expr }}{% if s.mirror %} · mirror{% endif %}</div>
+          </td>
+          <td class="small">{{ s.remote_label }}</td>
+          <td class="small">
+            {% if s.enabled %}{{ s.next_run }}{% else %}<span class="badge state-skipped">Paused</span>{% endif %}
+          </td>
+          <td class="small">
+            {% if s.last_run.is_empty() %}
+              <span class="muted">Not run yet</span>
+            {% else %}
+              <div class="row">
+                {% if !s.last_state.is_empty() %}<span class="badge state-{{ s.last_state }}">{{ s.last_state_label }}</span>{% endif %}
+                <span class="muted">{{ s.last_run }}</span>
+              </div>
+              {% if !s.last_message.is_empty() %}<div class="xs muted mt-1">{{ s.last_message }}</div>{% endif %}
+              {% if !s.last_task_id.is_empty() %}<a class="xs" href="/tasks/{{ s.last_task_id }}">View task</a>{% endif %}
+            {% endif %}
+          </td>
+          <td class="actions">
+            {% if s.can_manage %}
+            <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/schedules/{{ s.id }}/toggle" class="inline-form">
+              <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+              <button type="submit" class="btn btn-secondary btn-xs">{% if s.enabled %}Pause{% else %}Resume{% endif %}</button>
+            </form>
+            <form method="post" action="/repositories/{{ plugin.id }}/{{ flavor }}/{{ repo_id }}/schedules/{{ s.id }}/delete" class="inline-form" data-confirm="Delete this sync schedule?" data-confirm-action="Delete schedule">
+              <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
+              <button type="submit" class="btn btn-danger btn-xs">Delete</button>
+            </form>
+            {% else %}
+            <span class="xs muted">Created by {{ s.owner }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
 {% endif %}
 
 {% if active_tab == "publish" %}

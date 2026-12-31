@@ -134,3 +134,40 @@ pub struct AppSettingRecord {
     pub updated_by: String,
     pub updated_at: DateTime<Utc>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SyncScheduleRecord {
+    pub id: String,
+    pub plugin: String,
+    pub flavor: String,
+    pub repo_id: String,
+    pub repo_href: String,
+    pub repo_name: String,
+    pub remote_href: Option<String>,
+    pub mirror: bool,
+    pub cron_expr: String,
+    pub enabled: bool,
+    pub owner_username: String,
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub last_status: Option<String>,
+    pub last_task_href: Option<String>,
+    pub last_message: Option<String>,
+    pub revision: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NewSyncSchedule {
+    pub plugin: String,
+    pub flavor: String,
+    pub repo_id: String,
+    pub repo_href: String,
+    pub repo_name: String,
+    pub remote_href: Option<String>,
+    pub mirror: bool,
+    pub cron_expr: String,
+    pub owner_username: String,
+    pub next_run_at: Option<DateTime<Utc>>,
+}

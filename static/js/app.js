@@ -381,6 +381,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initUploadRepoPicker();
   initMavenUploadForm();
   initSecurityRealmsForm();
+  initCronScheduleForms();
 });
 
 function closeAllDropdowns(restoreFocus) {
@@ -1238,4 +1239,28 @@ function formatBytes(bytes) {
   if (bytes >= 1048576) return (bytes / 1048576).toFixed(2) + " MiB";
   if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KiB";
   return bytes + " B";
+}
+
+// Scheduled sync form: show the cron field only for "Custom", prefilled from the last template.
+function initCronScheduleForms() {
+  document.querySelectorAll("[data-cron-form]").forEach((form) => {
+    const select = form.querySelector("[data-cron-template]");
+    const customGroup = form.querySelector("[data-cron-custom]");
+    const input = customGroup ? customGroup.querySelector("input") : null;
+    if (!select || !customGroup || !input) return;
+    let lastExpr = "";
+    const sync = () => {
+      const opt = select.selectedOptions[0];
+      const isCustom = select.value === "custom";
+      if (!isCustom && opt) lastExpr = opt.getAttribute("data-cron-expr") || lastExpr;
+      if (isCustom && !input.value) input.value = lastExpr;
+      customGroup.hidden = !isCustom;
+      input.required = isCustom;
+    };
+    select.addEventListener("change", () => {
+      sync();
+      if (select.value === "custom") input.focus();
+    });
+    sync();
+  });
 }

@@ -65,6 +65,7 @@ struct MockPulpState {
     dist_list_calls: usize,
     fail_openapi_500: bool,
     restrict_maven_list: bool,
+    sync_calls: Vec<(String, Value, Option<String>)>,
 }
 
 async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
@@ -190,6 +191,10 @@ async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
         .route(
             "/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/modify/",
             post(mock_modify_repo),
+        )
+        .route(
+            "/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/sync/",
+            post(mock_sync_repo),
         )
         .route(
             "/pulp/api/v3/distributions/{plugin}/{flavor}/",
@@ -617,6 +622,31 @@ async fn mock_repo_versions(Path((plugin, flavor, id)): Path<(String, String, St
             "content_summary": { "added": { "items": { "count": 1 } }, "removed": {}, "present": { "items": { "count": 1 } } }
         }]
     }))
+}
+
+async fn mock_sync_repo(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    Path((plugin, flavor, id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut st = s.lock().unwrap();
+    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/");
+    if !st.repos.iter().any(|r| r.get("pulp_href").and_then(Value::as_str) == Some(&href)) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let user = headers
+        .get("x-remote-user")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
+    st.sync_calls.push((href, body, user));
+    let tid = Uuid::new_v4().to_string();
+    let thref = format!("/pulp/api/v3/tasks/{tid}/");
+    st.tasks.insert(
+        tid,
+        json!({ "pulp_href": thref, "name": "pulp_file.app.tasks.synchronizing.synchronize", "state": "running" }),
+    );
+    (StatusCode::ACCEPTED, Json(json!({ "task": thref }))).into_response()
 }
 
 async fn mock_modify_repo(
@@ -3243,4 +3273,215 @@ async fn test_maven_sync_tab_pull_through_and_sync_guard() {
     assert!(loc.contains("tab=sync"));
     assert!(loc.contains("kind=error"));
     assert!(loc.contains("pull-through"));
+}
+
+#[tokio::test]
+async fn test_scheduled_sync_templates_and_runner() {
+    use pulp_ui::pulp::{CronSchedule, ScheduledRunOutcome, SyncScheduler};
+
+    // Cron parsing, templates and the minimum-interval guard.
+    assert!(CronSchedule::parse_for_sync("* * * * *").is_err());
+    assert_eq!(CronSchedule::parse("0 2 * * *").unwrap().describe(), "Every night at 02:00 UTC");
+
+    let (pulp_url, pulp_state) = start_mock_pulp().await;
+    let cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    let (app, state) = build_test_app(cfg).await;
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+    let remote = "/pulp/api/v3/remotes/file/file/rem-1/";
+
+    let post_form = |uri: String, body: String| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(COOKIE, &cookie)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let csrf_enc = urlencoding::encode(&csrf).into_owned();
+
+    // 1. Without a remote (repo has no default remote) the schedule is rejected.
+    let resp = app
+        .clone()
+        .oneshot(post_form(
+            "/repositories/file/file/repo-1/schedules".into(),
+            format!("_csrf={csrf_enc}&template=nightly&remote="),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let loc = resp.headers().get(LOCATION).unwrap().to_str().unwrap().to_string();
+    assert!(loc.contains("kind=error"), "{loc}");
+
+    // 2. Too-frequent custom cron is rejected.
+    let resp = app
+        .clone()
+        .oneshot(post_form(
+            "/repositories/file/file/repo-1/schedules".into(),
+            format!(
+                "_csrf={csrf_enc}&template=custom&cron={}&remote={}",
+                urlencoding::encode("*/5 * * * *"),
+                urlencoding::encode(remote)
+            ),
+        ))
+        .await
+        .unwrap();
+    let loc = resp.headers().get(LOCATION).unwrap().to_str().unwrap().to_string();
+    assert!(loc.contains("kind=error") && loc.contains("15"), "{loc}");
+
+    // 3. Missing CSRF is refused.
+    let resp = app
+        .clone()
+        .oneshot(post_form(
+            "/repositories/file/file/repo-1/schedules".into(),
+            format!("template=nightly&remote={}", urlencoding::encode(remote)),
+        ))
+        .await
+        .unwrap();
+    assert_ne!(resp.status(), StatusCode::SEE_OTHER);
+
+    // 4. A template-based schedule is saved and shown on the Sync tab.
+    let resp = app
+        .clone()
+        .oneshot(post_form(
+            "/repositories/file/file/repo-1/schedules".into(),
+            format!("_csrf={csrf_enc}&template=nightly&mirror=on&remote={}", urlencoding::encode(remote)),
+        ))
+        .await
+        .unwrap();
+    let loc = resp.headers().get(LOCATION).unwrap().to_str().unwrap().to_string();
+    assert!(!loc.contains("kind=error"), "{loc}");
+    assert!(loc.contains("Schedule+saved") || loc.contains("Schedule%20saved"), "{loc}");
+
+    let schedules = state.store.list_sync_schedules_for_repo("file", "file", "repo-1").await.unwrap();
+    assert_eq!(schedules.len(), 1);
+    let sched = schedules[0].clone();
+    assert_eq!(sched.cron_expr, "0 2 * * *");
+    assert!(sched.mirror && sched.enabled);
+    assert_eq!(sched.owner_username, "admin");
+    assert_eq!(sched.remote_href.as_deref(), Some(remote));
+    assert!(sched.next_run_at.is_some());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::get("/repositories/file/file/repo-1?tab=sync")
+                .header(COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let html = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("Scheduled syncs"));
+    assert!(html.contains("Every night at 02:00 UTC"));
+    assert!(html.contains("Custom (cron expression)"));
+    assert!(html.contains(&format!("/schedules/{}/toggle", sched.id)));
+
+    // 5. Identical schedules are refused.
+    let resp = app
+        .clone()
+        .oneshot(post_form(
+            "/repositories/file/file/repo-1/schedules".into(),
+            format!("_csrf={csrf_enc}&template=nightly&remote={}", urlencoding::encode(remote)),
+        ))
+        .await
+        .unwrap();
+    let loc = resp.headers().get(LOCATION).unwrap().to_str().unwrap().to_string();
+    assert!(loc.contains("kind=error"), "{loc}");
+
+    // 6. The runner fires due schedules exactly once and runs as the owner.
+    let scheduler = SyncScheduler::new(state.store.clone(), state.pulp.clone());
+    let not_due = scheduler.run_due(Utc::now()).await;
+    assert!(not_due.is_empty());
+
+    let due_at = sched.next_run_at.unwrap() + Duration::minutes(1);
+    let outcomes = scheduler.run_due(due_at).await;
+    assert_eq!(outcomes.len(), 1);
+    assert!(matches!(outcomes[0], ScheduledRunOutcome::Started { .. }));
+    // A second pass (or another replica) at the same time does nothing.
+    assert!(scheduler.run_due(due_at).await.is_empty());
+    {
+        let st = pulp_state.lock().unwrap();
+        assert_eq!(st.sync_calls.len(), 1);
+        let (href, body, user) = &st.sync_calls[0];
+        assert_eq!(href, "/pulp/api/v3/repositories/file/file/repo-1/");
+        assert_eq!(body["remote"], json!(remote));
+        assert_eq!(body["mirror"], json!(true));
+        assert_eq!(user.as_deref(), Some("admin"));
+    }
+    let after = state.store.get_sync_schedule(&sched.id).await.unwrap().unwrap();
+    assert_eq!(after.last_status.as_deref(), Some("started"));
+    assert!(after.last_task_href.is_some());
+    assert!(after.next_run_at.unwrap() > due_at);
+
+    // 7. The next run is skipped while the previous sync task is still running.
+    let next_due = after.next_run_at.unwrap() + Duration::minutes(1);
+    let outcomes = scheduler.run_due(next_due).await;
+    assert!(matches!(outcomes[0], ScheduledRunOutcome::Skipped { .. }));
+    assert_eq!(pulp_state.lock().unwrap().sync_calls.len(), 1);
+
+    // Once it finishes, the following run starts a new sync.
+    {
+        let mut st = pulp_state.lock().unwrap();
+        for t in st.tasks.values_mut() {
+            t["state"] = json!("completed");
+        }
+    }
+    let skipped = state.store.get_sync_schedule(&sched.id).await.unwrap().unwrap();
+    let outcomes = scheduler.run_due(skipped.next_run_at.unwrap() + Duration::minutes(1)).await;
+    assert!(matches!(outcomes[0], ScheduledRunOutcome::Started { .. }));
+    assert_eq!(pulp_state.lock().unwrap().sync_calls.len(), 2);
+
+    // 8. Pause stops runs; resume and delete work; audit entries are written.
+    let resp = app
+        .clone()
+        .oneshot(post_form(
+            format!("/repositories/file/file/repo-1/schedules/{}/toggle", sched.id),
+            format!("_csrf={csrf_enc}"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let paused = state.store.get_sync_schedule(&sched.id).await.unwrap().unwrap();
+    assert!(!paused.enabled);
+    assert!(scheduler.run_due(Utc::now() + Duration::days(30)).await.is_empty());
+
+    // A schedule can't be changed through a different repository's URL.
+    let resp = app
+        .clone()
+        .oneshot(post_form(
+            format!("/repositories/maven/maven/mvn-1/schedules/{}/delete", sched.id),
+            format!("_csrf={csrf_enc}"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let resp = app
+        .clone()
+        .oneshot(post_form(
+            format!("/repositories/file/file/repo-1/schedules/{}/delete", sched.id),
+            format!("_csrf={csrf_enc}"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(state.store.get_sync_schedule(&sched.id).await.unwrap().is_none());
+
+    let audits = state.store.list_recent_audits(50).await.unwrap();
+    assert!(audits.iter().any(|a| a.action == "repo:sync:scheduled" && a.auth_source == "scheduler"));
+    assert!(audits.iter().any(|a| a.action == "repo:sync:schedule:create"));
+
+    // 9. Maven (pull-through, no sync endpoint) can't be scheduled.
+    let resp = app
+        .clone()
+        .oneshot(post_form(
+            "/repositories/maven/maven/mvn-1/schedules".into(),
+            format!("_csrf={csrf_enc}&template=nightly"),
+        ))
+        .await
+        .unwrap();
+    let loc = resp.headers().get(LOCATION).unwrap().to_str().unwrap().to_string();
+    assert!(loc.contains("kind=error"), "{loc}");
 }

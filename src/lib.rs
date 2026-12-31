@@ -141,6 +141,18 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::repositories::sync_repository_submit),
         )
         .route(
+            "/repositories/{plugin}/{flavor}/{id}/schedules",
+            post(routes::repositories::create_sync_schedule_submit),
+        )
+        .route(
+            "/repositories/{plugin}/{flavor}/{id}/schedules/{schedule_id}/toggle",
+            post(routes::repositories::toggle_sync_schedule),
+        )
+        .route(
+            "/repositories/{plugin}/{flavor}/{id}/schedules/{schedule_id}/delete",
+            post(routes::repositories::delete_sync_schedule),
+        )
+        .route(
             "/repositories/{plugin}/{flavor}/{id}/publish",
             post(routes::repositories::publish_repository_submit),
         )

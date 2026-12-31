@@ -11,7 +11,9 @@ use crate::pulp::{
     content_to_view, id_from_href, str_field, upload_artifact_to_repo, upload_maven_component,
     ContentItemView, DistributionSummary, MavenComponentUploadRequest, PluginSpec,
     PublicationSummary, RemoteSummary, RepositorySummary, format_name_for_plugin,
+    cron_templates, find_cron_template, CronSchedule, CronTemplate,
 };
+use crate::db::{NewSyncSchedule, SyncScheduleRecord};
 use crate::routes::artifacts::{
     build_maven_assets_from_form, parse_upload_multipart, MavenUploadFormCtx,
 };
@@ -120,6 +122,77 @@ struct RepoDetailTemplate {
     primary_dist_base_path: String,
     primary_dist_url: String,
     maven_form: MavenUploadFormCtx,
+    can_schedule: bool,
+    sync_schedules: Vec<SyncScheduleView>,
+    cron_templates: Vec<CronTemplate>,
+}
+
+/// Maximum number of sync schedules a single repository may have.
+const MAX_SCHEDULES_PER_REPO: usize = 10;
+
+pub struct SyncScheduleView {
+    pub id: String,
+    pub description: String,
+    pub cron_expr: String,
+    pub remote_label: String,
+    pub mirror: bool,
+    pub enabled: bool,
+    pub next_run: String,
+    pub last_run: String,
+    pub last_state: String,
+    pub last_state_label: String,
+    pub last_message: String,
+    pub last_task_id: String,
+    pub owner: String,
+    pub can_manage: bool,
+}
+
+fn format_utc(ts: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    ts.map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default()
+}
+
+fn schedule_view(
+    rec: SyncScheduleRecord,
+    remotes: &[RemoteSummary],
+    default_remote_name: &str,
+    user: &crate::auth::AuthenticatedUser,
+) -> SyncScheduleView {
+    let description = CronSchedule::parse(&rec.cron_expr)
+        .map(|c| c.describe())
+        .unwrap_or_else(|_| "Invalid schedule".to_string());
+    let remote_label = match rec.remote_href.as_deref().filter(|h| !h.is_empty()) {
+        Some(href) => remotes
+            .iter()
+            .find(|r| r.pulp_href == href)
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| id_from_href(href)),
+        None if default_remote_name.is_empty() => "Repository default".to_string(),
+        None => format!("{default_remote_name} (default)"),
+    };
+    let (last_state, last_state_label) = match rec.last_status.as_deref() {
+        Some("started") => ("ok", "Started"),
+        Some("running") => ("running", "Starting"),
+        Some("skipped") => ("skipped", "Skipped"),
+        Some("failed") => ("failed", "Failed"),
+        _ => ("", ""),
+    };
+    SyncScheduleView {
+        description,
+        cron_expr: rec.cron_expr,
+        remote_label,
+        mirror: rec.mirror,
+        enabled: rec.enabled,
+        next_run: if rec.enabled { format_utc(rec.next_run_at) } else { String::new() },
+        last_run: format_utc(rec.last_run_at),
+        last_state: last_state.to_string(),
+        last_state_label: last_state_label.to_string(),
+        last_message: rec.last_message.unwrap_or_default(),
+        last_task_id: rec.last_task_href.as_deref().map(id_from_href).unwrap_or_default(),
+        can_manage: user.is_admin || user.pulp_username == rec.owner_username,
+        owner: rec.owner_username,
+        id: rec.id,
+    }
 }
 
 impl RepoDetailTemplate {
@@ -136,6 +209,15 @@ pub struct CsrfOnlyForm {
 #[derive(Deserialize)]
 pub struct SyncRepoForm {
     pub _csrf: Option<String>,
+    pub remote: Option<String>,
+    pub mirror: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateScheduleForm {
+    pub _csrf: Option<String>,
+    pub template: Option<String>,
+    pub cron: Option<String>,
     pub remote: Option<String>,
     pub mirror: Option<String>,
 }
@@ -503,6 +585,22 @@ pub async fn repository_detail(
         .map(|r| (r.name.clone(), r.url.clone()))
         .unwrap_or_default();
     let active_tab = q.tab.unwrap_or_else(|| "content".to_string());
+    let can_schedule = supports_sync && !is_push_repo;
+    let sync_schedules = if active_tab == "sync" && can_schedule {
+        state
+            .store
+            .list_sync_schedules_for_repo(&plugin_id, &flavor, &id)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "Failed to load sync schedules");
+                Vec::new()
+            })
+            .into_iter()
+            .map(|rec| schedule_view(rec, &available_remotes, &repo_remote_name, &user))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let maven_form = MavenUploadFormCtx {
         action_url: format!("/repositories/{plugin_id}/{flavor}/{id}/upload"),
         cancel_url: format!("/repositories/{plugin_id}/{flavor}/{id}?tab=content"),
@@ -539,6 +637,9 @@ pub async fn repository_detail(
         primary_dist_base_path,
         primary_dist_url,
         maven_form,
+        can_schedule,
+        sync_schedules,
+        cron_templates: cron_templates(),
     })
     .into_response())
 }
@@ -613,6 +714,203 @@ pub async fn sync_repository_submit(
         urlencoding::encode(&msg)
     ))
     .into_response())
+}
+
+fn sync_tab_redirect(plugin_id: &str, flavor: &str, id: &str, msg: &str, is_error: bool) -> Response {
+    Redirect::to(&format!(
+        "/repositories/{}/{}/{}?tab=sync{}&msg={}",
+        urlencoding::encode(plugin_id),
+        urlencoding::encode(flavor),
+        urlencoding::encode(id),
+        if is_error { "&kind=error" } else { "" },
+        urlencoding::encode(msg)
+    ))
+    .into_response()
+}
+
+pub async fn create_sync_schedule_submit(
+    State(state): State<AppState>,
+    RequireWebUser(user): RequireWebUser,
+    Path((plugin_id, flavor, id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Form(form): Form<CreateScheduleForm>,
+) -> AppResult<Response> {
+    verify_csrf(&user, form._csrf.as_deref(), &headers)?;
+    let auth = user.upstream_auth();
+    let fail = |msg: &str| -> AppResult<Response> { Ok(sync_tab_redirect(&plugin_id, &flavor, &id, msg, true)) };
+
+    let plugins = state.pulp.plugins(&auth).await;
+    let flavor_spec = plugins
+        .iter()
+        .find(|p| p.id == plugin_id)
+        .and_then(|p| p.repo_flavor_spec(&flavor));
+    let schedulable = flavor_spec
+        .map(|f| f.supports_sync && !f.is_push_repo)
+        .unwrap_or(false);
+    if !schedulable {
+        return fail("This repository type can't sync from a remote, so it can't be scheduled.");
+    }
+
+    // Resolve the cron expression from the chosen template (or the custom field).
+    let template_key = form.template.as_deref().unwrap_or("").trim();
+    let expr = if template_key.is_empty() || template_key == "custom" {
+        form.cron.as_deref().unwrap_or("").trim().to_string()
+    } else {
+        match find_cron_template(template_key) {
+            Some(t) => t.expr.to_string(),
+            None => return fail("Unknown schedule template."),
+        }
+    };
+    let cron = match CronSchedule::parse_for_sync(&expr) {
+        Ok(c) => c,
+        Err(e) => return fail(&e),
+    };
+
+    // Loading the repository with the caller's credentials confirms they can see it.
+    let repo = state
+        .pulp
+        .get_repository_raw(&plugin_id, &flavor, &id, user.domain_opt(), &auth)
+        .await?;
+    let repo_href = str_field(&repo, "pulp_href");
+    let repo_name = str_field(&repo, "name");
+    let default_remote = str_field(&repo, "remote");
+
+    let remote_href = form
+        .remote
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(href) = remote_href.as_deref() {
+        if !href.starts_with("/pulp/") || !href.contains("/remotes/") || href.contains("..") {
+            return fail("Choose a remote from the list.");
+        }
+    } else if default_remote.is_empty() {
+        return fail("This repository has no default remote. Choose a remote for the schedule.");
+    }
+
+    let existing = state
+        .store
+        .list_sync_schedules_for_repo(&plugin_id, &flavor, &id)
+        .await
+        .map_err(AppError::Internal)?;
+    if existing.len() >= MAX_SCHEDULES_PER_REPO {
+        return fail(&format!(
+            "A repository can have at most {MAX_SCHEDULES_PER_REPO} schedules. Delete one first."
+        ));
+    }
+    if existing
+        .iter()
+        .any(|s| s.cron_expr == cron.expression() && s.remote_href == remote_href)
+    {
+        return fail("An identical schedule already exists.");
+    }
+
+    let mirror = matches!(form.mirror.as_deref(), Some("on") | Some("true"));
+    let next_run_at = cron.next_after(chrono::Utc::now());
+    let rec = state
+        .store
+        .create_sync_schedule(NewSyncSchedule {
+            plugin: plugin_id.clone(),
+            flavor: flavor.clone(),
+            repo_id: id.clone(),
+            repo_href: repo_href.clone(),
+            repo_name,
+            remote_href,
+            mirror,
+            cron_expr: cron.expression().to_string(),
+            owner_username: user.pulp_username.clone(),
+            next_run_at,
+        })
+        .await
+        .map_err(AppError::Internal)?;
+
+    record_audit_bg(
+        &state,
+        &user,
+        "repo:sync:schedule:create",
+        &repo_href,
+        "ok",
+        Some(format!("{} ({})", rec.cron_expr, rec.id)),
+    )
+    .await;
+
+    let msg = match next_run_at {
+        Some(t) => format!("Schedule saved. First sync runs {}", t.format("%Y-%m-%d %H:%M UTC")),
+        None => "Schedule saved".to_string(),
+    };
+    Ok(sync_tab_redirect(&plugin_id, &flavor, &id, &msg, false))
+}
+
+/// Load a schedule and make sure it belongs to this repository and the caller may change it.
+async fn load_managed_schedule(
+    state: &AppState,
+    user: &crate::auth::AuthenticatedUser,
+    plugin_id: &str,
+    flavor: &str,
+    id: &str,
+    schedule_id: &str,
+) -> AppResult<SyncScheduleRecord> {
+    let rec = state
+        .store
+        .get_sync_schedule(schedule_id)
+        .await
+        .map_err(AppError::Internal)?
+        .filter(|r| r.plugin == plugin_id && r.flavor == flavor && r.repo_id == id)
+        .ok_or_else(|| AppError::NotFound("Schedule not found".into()))?;
+    if !user.is_admin && user.pulp_username != rec.owner_username {
+        return Err(AppError::Forbidden(
+            "Only the person who created this schedule or an admin can change it.".into(),
+        ));
+    }
+    Ok(rec)
+}
+
+pub async fn toggle_sync_schedule(
+    State(state): State<AppState>,
+    RequireWebUser(user): RequireWebUser,
+    Path((plugin_id, flavor, id, schedule_id)): Path<(String, String, String, String)>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfOnlyForm>,
+) -> AppResult<Response> {
+    verify_csrf(&user, form._csrf.as_deref(), &headers)?;
+    let rec = load_managed_schedule(&state, &user, &plugin_id, &flavor, &id, &schedule_id).await?;
+    let enable = !rec.enabled;
+    // Resuming starts from now, so runs missed while paused are not replayed.
+    let next_run_at = if enable {
+        CronSchedule::parse(&rec.cron_expr)
+            .ok()
+            .and_then(|c| c.next_after(chrono::Utc::now()))
+    } else {
+        rec.next_run_at
+    };
+    state
+        .store
+        .set_sync_schedule_enabled(&rec.id, enable, next_run_at)
+        .await
+        .map_err(AppError::Internal)?;
+    let action = if enable { "repo:sync:schedule:resume" } else { "repo:sync:schedule:pause" };
+    record_audit_bg(&state, &user, action, &rec.repo_href, "ok", Some(rec.id.clone())).await;
+    let msg = if enable { "Schedule resumed" } else { "Schedule paused" };
+    Ok(sync_tab_redirect(&plugin_id, &flavor, &id, msg, false))
+}
+
+pub async fn delete_sync_schedule(
+    State(state): State<AppState>,
+    RequireWebUser(user): RequireWebUser,
+    Path((plugin_id, flavor, id, schedule_id)): Path<(String, String, String, String)>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfOnlyForm>,
+) -> AppResult<Response> {
+    verify_csrf(&user, form._csrf.as_deref(), &headers)?;
+    let rec = load_managed_schedule(&state, &user, &plugin_id, &flavor, &id, &schedule_id).await?;
+    state
+        .store
+        .delete_sync_schedule(&rec.id)
+        .await
+        .map_err(AppError::Internal)?;
+    record_audit_bg(&state, &user, "repo:sync:schedule:delete", &rec.repo_href, "ok", Some(rec.id.clone())).await;
+    Ok(sync_tab_redirect(&plugin_id, &flavor, &id, "Schedule deleted", false))
 }
 
 pub async fn publish_repository_submit(
@@ -892,6 +1190,13 @@ pub async fn delete_repository(
     let auth = user.upstream_auth();
     let repo_href = format!("/pulp/api/v3/repositories/{plugin_id}/{flavor}/{id}/");
     state.pulp.delete_href(&repo_href, &auth).await?;
+    if let Err(e) = state
+        .store
+        .delete_sync_schedules_for_repo(&plugin_id, &flavor, &id)
+        .await
+    {
+        tracing::warn!(error = %e, "Failed to delete sync schedules for removed repository");
+    }
 
     record_audit_bg(&state, &user, "repo:delete", &repo_href, "ok", None).await;
     Ok(Redirect::to("/repositories?msg=Repository+deleted").into_response())

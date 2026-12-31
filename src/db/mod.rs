@@ -765,6 +765,341 @@ impl Store {
         };
         Ok(affected > 0)
     }
+
+    // ---- Scheduled repository syncs ----
+
+    pub async fn create_sync_schedule(&self, n: NewSyncSchedule) -> Result<SyncScheduleRecord> {
+        let now = Utc::now();
+        let id = Uuid::new_v4().to_string();
+        match &self.db {
+            Db::Sqlite(pool) => {
+                sqlx::query(
+                    "INSERT INTO sync_schedules (id, plugin, flavor, repo_id, repo_href, repo_name, remote_href, mirror, cron_expr, enabled, owner_username, next_run_at, revision, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11, 0, ?12, ?12)",
+                )
+                .bind(&id)
+                .bind(&n.plugin)
+                .bind(&n.flavor)
+                .bind(&n.repo_id)
+                .bind(&n.repo_href)
+                .bind(&n.repo_name)
+                .bind(&n.remote_href)
+                .bind(if n.mirror { 1i64 } else { 0i64 })
+                .bind(&n.cron_expr)
+                .bind(&n.owner_username)
+                .bind(n.next_run_at.map(|d| d.to_rfc3339()))
+                .bind(now.to_rfc3339())
+                .execute(pool)
+                .await?;
+            }
+            Db::Postgres(pool) => {
+                sqlx::query(
+                    "INSERT INTO sync_schedules (id, plugin, flavor, repo_id, repo_href, repo_name, remote_href, mirror, cron_expr, enabled, owner_username, next_run_at, revision, created_at, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE, $10, $11, 0, $12, $12)",
+                )
+                .bind(&id)
+                .bind(&n.plugin)
+                .bind(&n.flavor)
+                .bind(&n.repo_id)
+                .bind(&n.repo_href)
+                .bind(&n.repo_name)
+                .bind(&n.remote_href)
+                .bind(n.mirror)
+                .bind(&n.cron_expr)
+                .bind(&n.owner_username)
+                .bind(n.next_run_at)
+                .bind(now)
+                .execute(pool)
+                .await?;
+            }
+        }
+        Ok(SyncScheduleRecord {
+            id,
+            plugin: n.plugin,
+            flavor: n.flavor,
+            repo_id: n.repo_id,
+            repo_href: n.repo_href,
+            repo_name: n.repo_name,
+            remote_href: n.remote_href,
+            mirror: n.mirror,
+            cron_expr: n.cron_expr,
+            enabled: true,
+            owner_username: n.owner_username,
+            next_run_at: n.next_run_at,
+            last_run_at: None,
+            last_status: None,
+            last_task_href: None,
+            last_message: None,
+            revision: 0,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub async fn get_sync_schedule(&self, id: &str) -> Result<Option<SyncScheduleRecord>> {
+        match &self.db {
+            Db::Sqlite(pool) => {
+                let row = sqlx::query(&format!("SELECT {SYNC_SCHEDULE_COLUMNS} FROM sync_schedules WHERE id = ?1"))
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await?;
+                row.map(map_sync_schedule_sqlite).transpose()
+            }
+            Db::Postgres(pool) => {
+                let row = sqlx::query(&format!("SELECT {SYNC_SCHEDULE_COLUMNS} FROM sync_schedules WHERE id = $1"))
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await?;
+                Ok(row.map(map_sync_schedule_pg))
+            }
+        }
+    }
+
+    /// Schedules attached to one repository, oldest first.
+    pub async fn list_sync_schedules_for_repo(
+        &self,
+        plugin: &str,
+        flavor: &str,
+        repo_id: &str,
+    ) -> Result<Vec<SyncScheduleRecord>> {
+        match &self.db {
+            Db::Sqlite(pool) => {
+                let rows = sqlx::query(&format!(
+                    "SELECT {SYNC_SCHEDULE_COLUMNS} FROM sync_schedules WHERE plugin = ?1 AND flavor = ?2 AND repo_id = ?3 ORDER BY created_at ASC"
+                ))
+                .bind(plugin)
+                .bind(flavor)
+                .bind(repo_id)
+                .fetch_all(pool)
+                .await?;
+                rows.into_iter().map(map_sync_schedule_sqlite).collect()
+            }
+            Db::Postgres(pool) => {
+                let rows = sqlx::query(&format!(
+                    "SELECT {SYNC_SCHEDULE_COLUMNS} FROM sync_schedules WHERE plugin = $1 AND flavor = $2 AND repo_id = $3 ORDER BY created_at ASC"
+                ))
+                .bind(plugin)
+                .bind(flavor)
+                .bind(repo_id)
+                .fetch_all(pool)
+                .await?;
+                Ok(rows.into_iter().map(map_sync_schedule_pg).collect())
+            }
+        }
+    }
+
+    pub async fn list_enabled_sync_schedules(&self) -> Result<Vec<SyncScheduleRecord>> {
+        match &self.db {
+            Db::Sqlite(pool) => {
+                let rows = sqlx::query(&format!(
+                    "SELECT {SYNC_SCHEDULE_COLUMNS} FROM sync_schedules WHERE enabled = 1"
+                ))
+                .fetch_all(pool)
+                .await?;
+                rows.into_iter().map(map_sync_schedule_sqlite).collect()
+            }
+            Db::Postgres(pool) => {
+                let rows = sqlx::query(&format!(
+                    "SELECT {SYNC_SCHEDULE_COLUMNS} FROM sync_schedules WHERE enabled = TRUE"
+                ))
+                .fetch_all(pool)
+                .await?;
+                Ok(rows.into_iter().map(map_sync_schedule_pg).collect())
+            }
+        }
+    }
+
+    /// Pause or resume a schedule. Resuming sets a fresh `next_run_at` so missed runs are skipped.
+    pub async fn set_sync_schedule_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+        next_run_at: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        let now = Utc::now();
+        let affected = match &self.db {
+            Db::Sqlite(pool) => sqlx::query(
+                "UPDATE sync_schedules SET enabled = ?1, next_run_at = ?2, revision = revision + 1, updated_at = ?3 WHERE id = ?4",
+            )
+            .bind(if enabled { 1i64 } else { 0i64 })
+            .bind(next_run_at.map(|d| d.to_rfc3339()))
+            .bind(now.to_rfc3339())
+            .bind(id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+            Db::Postgres(pool) => sqlx::query(
+                "UPDATE sync_schedules SET enabled = $1, next_run_at = $2, revision = revision + 1, updated_at = $3 WHERE id = $4",
+            )
+            .bind(enabled)
+            .bind(next_run_at)
+            .bind(now)
+            .bind(id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+        };
+        Ok(affected > 0)
+    }
+
+    pub async fn delete_sync_schedule(&self, id: &str) -> Result<bool> {
+        let affected = match &self.db {
+            Db::Sqlite(pool) => sqlx::query("DELETE FROM sync_schedules WHERE id = ?1")
+                .bind(id)
+                .execute(pool)
+                .await?
+                .rows_affected(),
+            Db::Postgres(pool) => sqlx::query("DELETE FROM sync_schedules WHERE id = $1")
+                .bind(id)
+                .execute(pool)
+                .await?
+                .rows_affected(),
+        };
+        Ok(affected > 0)
+    }
+
+    pub async fn delete_sync_schedules_for_repo(
+        &self,
+        plugin: &str,
+        flavor: &str,
+        repo_id: &str,
+    ) -> Result<u64> {
+        let affected = match &self.db {
+            Db::Sqlite(pool) => sqlx::query(
+                "DELETE FROM sync_schedules WHERE plugin = ?1 AND flavor = ?2 AND repo_id = ?3",
+            )
+            .bind(plugin)
+            .bind(flavor)
+            .bind(repo_id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+            Db::Postgres(pool) => sqlx::query(
+                "DELETE FROM sync_schedules WHERE plugin = $1 AND flavor = $2 AND repo_id = $3",
+            )
+            .bind(plugin)
+            .bind(flavor)
+            .bind(repo_id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+        };
+        Ok(affected)
+    }
+
+    /// Atomically claim a due run. Only one replica wins the compare-and-set on `revision`,
+    /// so a scheduled sync fires once even when several pods share the database.
+    pub async fn claim_sync_schedule_run(
+        &self,
+        id: &str,
+        expected_revision: i64,
+        next_run_at: Option<DateTime<Utc>>,
+        run_at: DateTime<Utc>,
+    ) -> Result<bool> {
+        let affected = match &self.db {
+            Db::Sqlite(pool) => sqlx::query(
+                "UPDATE sync_schedules SET next_run_at = ?1, last_run_at = ?2, last_status = 'running', last_message = NULL, revision = revision + 1, updated_at = ?2
+                 WHERE id = ?3 AND revision = ?4 AND enabled = 1",
+            )
+            .bind(next_run_at.map(|d| d.to_rfc3339()))
+            .bind(run_at.to_rfc3339())
+            .bind(id)
+            .bind(expected_revision)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+            Db::Postgres(pool) => sqlx::query(
+                "UPDATE sync_schedules SET next_run_at = $1, last_run_at = $2, last_status = 'running', last_message = NULL, revision = revision + 1, updated_at = $2
+                 WHERE id = $3 AND revision = $4 AND enabled = TRUE",
+            )
+            .bind(next_run_at)
+            .bind(run_at)
+            .bind(id)
+            .bind(expected_revision)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+        };
+        Ok(affected > 0)
+    }
+
+    /// Set `next_run_at` for a schedule that has none yet (no run is triggered).
+    pub async fn set_sync_schedule_next_run(
+        &self,
+        id: &str,
+        expected_revision: i64,
+        next_run_at: Option<DateTime<Utc>>,
+    ) -> Result<bool> {
+        let now = Utc::now();
+        let affected = match &self.db {
+            Db::Sqlite(pool) => sqlx::query(
+                "UPDATE sync_schedules SET next_run_at = ?1, revision = revision + 1, updated_at = ?2 WHERE id = ?3 AND revision = ?4",
+            )
+            .bind(next_run_at.map(|d| d.to_rfc3339()))
+            .bind(now.to_rfc3339())
+            .bind(id)
+            .bind(expected_revision)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+            Db::Postgres(pool) => sqlx::query(
+                "UPDATE sync_schedules SET next_run_at = $1, revision = revision + 1, updated_at = $2 WHERE id = $3 AND revision = $4",
+            )
+            .bind(next_run_at)
+            .bind(now)
+            .bind(id)
+            .bind(expected_revision)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+        };
+        Ok(affected > 0)
+    }
+
+    /// Record the outcome of a scheduled run. `disable` pauses the schedule (e.g. repository gone).
+    pub async fn record_sync_schedule_result(
+        &self,
+        id: &str,
+        status: &str,
+        task_href: Option<&str>,
+        message: Option<&str>,
+        disable: bool,
+    ) -> Result<()> {
+        let now = Utc::now();
+        match &self.db {
+            Db::Sqlite(pool) => {
+                sqlx::query(
+                    "UPDATE sync_schedules SET last_status = ?1, last_task_href = COALESCE(?2, last_task_href), last_message = ?3,
+                         enabled = CASE WHEN ?4 = 1 THEN 0 ELSE enabled END, updated_at = ?5
+                     WHERE id = ?6",
+                )
+                .bind(status)
+                .bind(task_href)
+                .bind(message)
+                .bind(if disable { 1i64 } else { 0i64 })
+                .bind(now.to_rfc3339())
+                .bind(id)
+                .execute(pool)
+                .await?;
+            }
+            Db::Postgres(pool) => {
+                sqlx::query(
+                    "UPDATE sync_schedules SET last_status = $1, last_task_href = COALESCE($2, last_task_href), last_message = $3,
+                         enabled = CASE WHEN $4 THEN FALSE ELSE enabled END, updated_at = $5
+                     WHERE id = $6",
+                )
+                .bind(status)
+                .bind(task_href)
+                .bind(message)
+                .bind(disable)
+                .bind(now)
+                .bind(id)
+                .execute(pool)
+                .await?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn parse_ts(raw: &str) -> Result<DateTime<Utc>> {
@@ -844,5 +1179,56 @@ fn map_api_key_pg(r: PgRow) -> ApiKeyRecord {
         last_used_at: r.get("last_used_at"),
         revoked_at: r.get("revoked_at"),
         created_at: r.get("created_at"),
+    }
+}
+
+
+const SYNC_SCHEDULE_COLUMNS: &str = "id, plugin, flavor, repo_id, repo_href, repo_name, remote_href, mirror, cron_expr, enabled, owner_username, next_run_at, last_run_at, last_status, last_task_href, last_message, revision, created_at, updated_at";
+
+fn map_sync_schedule_sqlite(r: SqliteRow) -> Result<SyncScheduleRecord> {
+    Ok(SyncScheduleRecord {
+        id: r.get("id"),
+        plugin: r.get("plugin"),
+        flavor: r.get("flavor"),
+        repo_id: r.get("repo_id"),
+        repo_href: r.get("repo_href"),
+        repo_name: r.get("repo_name"),
+        remote_href: r.get("remote_href"),
+        mirror: r.get::<i64, _>("mirror") != 0,
+        cron_expr: r.get("cron_expr"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+        owner_username: r.get("owner_username"),
+        next_run_at: parse_opt_ts(r.get("next_run_at"))?,
+        last_run_at: parse_opt_ts(r.get("last_run_at"))?,
+        last_status: r.get("last_status"),
+        last_task_href: r.get("last_task_href"),
+        last_message: r.get("last_message"),
+        revision: r.get("revision"),
+        created_at: parse_ts(&r.get::<String, _>("created_at"))?,
+        updated_at: parse_ts(&r.get::<String, _>("updated_at"))?,
+    })
+}
+
+fn map_sync_schedule_pg(r: PgRow) -> SyncScheduleRecord {
+    SyncScheduleRecord {
+        id: r.get("id"),
+        plugin: r.get("plugin"),
+        flavor: r.get("flavor"),
+        repo_id: r.get("repo_id"),
+        repo_href: r.get("repo_href"),
+        repo_name: r.get("repo_name"),
+        remote_href: r.get("remote_href"),
+        mirror: r.get("mirror"),
+        cron_expr: r.get("cron_expr"),
+        enabled: r.get("enabled"),
+        owner_username: r.get("owner_username"),
+        next_run_at: r.get("next_run_at"),
+        last_run_at: r.get("last_run_at"),
+        last_status: r.get("last_status"),
+        last_task_href: r.get("last_task_href"),
+        last_message: r.get("last_message"),
+        revision: r.get("revision"),
+        created_at: r.get("created_at"),
+        updated_at: r.get("updated_at"),
     }
 }
