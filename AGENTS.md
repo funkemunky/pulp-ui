@@ -180,6 +180,10 @@ Repository layout:
   - Added `POST /repositories/{plugin}/{flavor}/{id}/schedules`, `/schedules/{schedule_id}/toggle` and `/schedules/{schedule_id}/delete` (CSRF, owner-or-admin, max 10 per repo, duplicate guard), a "Scheduled syncs" card on `?tab=sync` (`templates/repository_detail.html`, `initCronScheduleForms` in `static/js/app.js`), and schedule cleanup on repository delete.
   - Added `test_scheduled_sync_templates_and_runner` in `tests/integration_test.rs` and cron unit tests in `src/pulp/cron.rs`.
 
+- **Repository overview and responsive catalog**
+  - The signed-in overview reuses the caller's repository list for five alphabetical shortcuts and format counts. Unused formats live in a disclosure below the counts.
+  - Shared Askama partials render the brand, repository rows, and filter input. Local Inter font files and their OFL license ship with the embedded assets. Narrow screens stack repository metadata and actions.
+
 ### Latest Verification Results
 - `cargo clippy --all-targets -- -D warnings`: passed (0 warnings, 0 errors).
 - `cargo test`: 18/18 integration + 3 cron unit tests passed (`test_scheduled_sync_templates_and_runner`, `unit_content_tree_builder`, `unit_maven_pom_parsing_and_generation`, `unit_crypto_roundtrip_and_api_keys`, `unit_maven_gav_and_dynamic_plugin_discovery`, `test_health_login_dashboard_and_csrf`, `test_oidc_login_autoprovision_and_remote_user_header`, `test_api_keys_proxy_docker_gateway_and_chunked_upload`, `test_trusted_proxy_sso_headers`, `test_nexus_browse_tree_inspector_search_and_admin_features`, `test_nexus_maven_multi_asset_upload_flow`, `test_security_realms_and_auth_settings_ui`, `test_logout_clears_sessions_and_prevents_relogin_loop`, `test_anonymous_public_repositories_view_and_isolation`, `test_ui_accessibility_and_hig_compliance`, `test_plugin_discovery_singleflight_and_public_catalog_cache`, `test_maven_sync_tab_pull_through_and_sync_guard`, `test_enriched_repo_cache_respects_user_and_domain`).

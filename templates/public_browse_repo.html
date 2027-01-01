@@ -50,7 +50,7 @@
       <select id="browse-ver" name="version" onchange="this.form.submit()">
         {% for v in versions %}
         <option value="{{ v.pulp_href }}" {% if selected_version_href.as_str() == v.pulp_href.as_str() %}selected{% endif %}>
-          Version {{ v.number }} ({{ v.present_count }} items)
+          Version {{ v.number }} ({{ v.present_count }} {% if v.present_count == 1 %}item{% else %}items{% endif %})
         </option>
         {% endfor %}
       </select>
@@ -70,7 +70,7 @@
     <div class="card-header">
       <h2>Contents</h2>
       <span class="small muted">
-        {{ item_count }} of {{ total_count }} items
+        {{ item_count }} of {{ total_count }} {% if total_count == 1 %}item{% else %}items{% endif %}
       </span>
     </div>
     {% if tree_rows.is_empty() %}

@@ -1,26 +1,28 @@
 {% extends "public_base.html" %}
 {% block title %}Public repositories{% endblock %}
 {% block content %}
-<div class="nx-page-header">
+<div class="nx-page-header catalog-heading">
   <div>
     <h1>Public repositories</h1>
-    <p>Packages and images anyone can download.</p>
+    <p>Browse packages, container images, and files.</p>
   </div>
+  {% include "package_art.html" %}
 </div>
 
 <div class="card">
-  <form method="get" action="/" class="nx-toolbar">
+  <form method="get" action="/" class="nx-toolbar repo-toolbar">
+    {% include "repository_filter.html" %}
     <select name="format" onchange="this.form.submit()" aria-label="Filter by format">
       <option value="all" {% if selected_format.as_str() == "all" %}selected{% endif %}>All formats</option>
       {% for f in available_formats %}
       <option value="{{ f.id }}" {% if f.id.as_str() == selected_format.as_str() %}selected{% endif %}>{{ f.display_name }}</option>
       {% endfor %}
     </select>
-    <input type="text" name="q" value="{{ search }}" class="nx-toolbar-input" aria-label="Filter public repositories" placeholder="Filter by name">
-    <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+    <button type="submit" class="btn btn-secondary">Search</button>
     {% if selected_format.as_str() != "all" || !search.is_empty() %}
     <a href="/" class="btn btn-ghost btn-sm">Clear</a>
     {% endif %}
+    <span class="repo-count">{{ repos.len() }} {% if repos.len() == 1 %}repository{% else %}repositories{% endif %}</span>
   </form>
 
   {% if repos.is_empty() %}
@@ -33,30 +35,7 @@
     {% endif %}
   </div>
   {% else %}
-  <div class="list">
-    {% for r in repos %}
-    <div class="list-item">
-      <span class="badge badge-{{ r.plugin_color }}" title="{{ r.format_name() }}">{{ r.plugin_badge }}</span>
-      <div class="list-item-main">
-        <div class="list-item-title"><a href="{{ r.browse_url() }}">{{ r.name }}</a></div>
-        <div class="list-item-meta">{% if let Some(desc) = r.description %}{% if !desc.is_empty() %}{{ desc }}{% else %}{{ r.format_name() }}{% endif %}{% else %}{{ r.format_name() }}{% endif %}</div>
-      </div>
-      <div class="list-item-aside row">
-        {% if !r.distribution_url.is_empty() %}
-        <button
-          type="button"
-          class="btn btn-ghost btn-xs"
-          data-url-modal
-          data-url-modal-title="{{ r.name }} ({{ r.format_name() }})"
-          data-url-modal-url="{{ r.distribution_url }}"
-          data-url-modal-hint="Distribution base path: {{ r.distribution_base_path }}"
-        >Copy URL</button>
-        {% endif %}
-        <a href="{{ r.browse_url() }}" class="btn btn-secondary btn-xs">Browse</a>
-      </div>
-    </div>
-    {% endfor %}
-  </div>
+  {% include "repository_list.html" %}
   {% endif %}
 </div>
 {% endblock %}

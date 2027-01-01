@@ -1,0 +1,39 @@
+<ul class="repo-list">
+  {% for r in repos %}
+  <li>
+    <a class="repo-link" href="{{ r.browse_url() }}">
+      <svg class="repo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 5h7l2 3h9v11H3z" fill="currentColor" fill-opacity=".09"/>
+        <path d="M3 10h18"/>
+      </svg>
+      <span class="repo-name">
+        <strong>{{ r.name }}</strong>
+        {% if let Some(desc) = r.description %}
+          {% if !desc.is_empty() %}<span class="repo-desc">{{ desc }}</span>{% endif %}
+        {% endif %}
+      </span>
+    </a>
+    <div class="repo-meta">
+      <span class="repo-format" data-format="{{ r.plugin_id }}">{{ r.format_name() }}</span>
+      <span class="repo-type">{{ r.type_label() }}</span>
+    </div>
+    <div class="repo-actions">
+      {% if !r.distribution_url.is_empty() %}
+      <button type="button" class="btn btn-ghost btn-sm" data-url-modal
+        data-url-modal-title="{{ r.name }} ({{ r.format_name() }})"
+        data-url-modal-url="{{ r.distribution_url }}"
+        data-url-modal-hint="Distribution base path: {{ r.distribution_base_path }}"
+        title="Copy URL" aria-label="Copy URL for {{ r.name }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+          <rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/>
+        </svg>
+        <span>Copy URL</span>
+      </button>
+      {% endif %}
+      <a href="{{ r.browse_url() }}" class="nx-icon-btn" aria-label="Browse {{ r.name }}" title="Browse repository">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+      </a>
+    </div>
+  </li>
+  {% endfor %}
+</ul>

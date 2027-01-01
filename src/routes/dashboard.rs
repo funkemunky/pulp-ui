@@ -42,10 +42,11 @@ struct PublicIndexTemplate {
 struct DashboardTemplate {
     nav: NavContext,
     storage_used_human: String,
+    repos: Vec<RepositorySummary>,
     repo_total: usize,
     artifact_total: usize,
     plugin_cards: Vec<PluginCard>,
-    has_uninstalled: bool,
+    has_unused_formats: bool,
     recent_tasks: Vec<PulpTask>,
     recent_audits: Vec<AuditLogRecord>,
 }
@@ -105,6 +106,14 @@ async fn render_public_index(state: &AppState, q: PublicIndexQuery) -> Response 
         .filter(|s| !s.is_empty())
         .unwrap_or("all")
         .to_string();
+    let selected_format = available_formats
+        .iter()
+        .find(|format| {
+            format_name_for_plugin(&format.id).eq_ignore_ascii_case(&selected_format)
+                || format.id.eq_ignore_ascii_case(&selected_format)
+        })
+        .map(|format| format.id.clone())
+        .unwrap_or(selected_format);
     let search = q.q.unwrap_or_default();
     let search_lc = search.trim().to_ascii_lowercase();
 
@@ -143,7 +152,7 @@ async fn render_authenticated_dashboard(state: AppState, user: AuthenticatedUser
     let auth = user.upstream_auth();
     let domain = user.domain_opt();
 
-    let (status_res, all_plugins, repos, artifacts_res, tasks_res, audits_res) = tokio::join!(
+    let (status_res, all_plugins, mut repos, artifacts_res, tasks_res, audits_res) = tokio::join!(
         state.pulp.get_status_cached(&auth),
         state.pulp.plugins(&auth),
         state.pulp.cached_enriched_repos(user.domain_opt(), &auth, &nav.public_url, &nav.docker_host),
@@ -157,14 +166,17 @@ async fn render_authenticated_dashboard(state: AppState, user: AuthenticatedUser
         .unwrap_or_else(|| "—".to_string());
     let repo_total = repos.len();
 
-    let plugin_cards: Vec<PluginCard> = all_plugins
+    let mut plugin_cards: Vec<PluginCard> = all_plugins
         .into_iter()
         .map(|spec| {
             let repo_count = repos.iter().filter(|r| r.plugin_id == spec.id).count();
             PluginCard { spec, repo_count }
         })
         .collect();
-    let has_uninstalled = plugin_cards.iter().any(|c| !c.spec.installed);
+    plugin_cards.sort_by_key(|card| std::cmp::Reverse(card.repo_count));
+    repos.sort_by_cached_key(|repo| repo.name.to_lowercase());
+    repos.truncate(5);
+    let has_unused_formats = plugin_cards.iter().any(|c| c.repo_count == 0);
 
     let artifact_total = artifacts_res.map(|p| p.count).unwrap_or(0);
     let recent_tasks = tasks_res.map(|p| p.results).unwrap_or_default();
@@ -173,10 +185,11 @@ async fn render_authenticated_dashboard(state: AppState, user: AuthenticatedUser
     let tmpl = DashboardTemplate {
         nav,
         storage_used_human,
+        repos,
         repo_total,
         artifact_total,
         plugin_cards,
-        has_uninstalled,
+        has_unused_formats,
         recent_tasks,
         recent_audits,
     };

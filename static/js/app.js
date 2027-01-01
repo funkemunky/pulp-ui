@@ -9,6 +9,18 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // Theme toggle (OS preference default + Light/Dark manual override)
+  const activityTime = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+  document.querySelectorAll("time[datetime]").forEach((element) => {
+    const date = new Date(element.dateTime);
+    if (!Number.isNaN(date.getTime())) {
+      element.textContent = activityTime.format(date);
+      element.title = element.dateTime;
+    }
+  });
+
   const themeBtn = document.getElementById("nx-theme-toggle");
   const syncThemeBtn = () => {
     if (!themeBtn) return;

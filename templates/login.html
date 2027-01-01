@@ -12,74 +12,72 @@
   <script src="/static/js/app.js" defer></script>
 </head>
 <body class="login-page">
-  <div class="login-brand">
-    <svg class="nx-logo" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="currentColor"/>
-      <path d="M16 7.5l7.5 4.25v8.5L16 24.5l-7.5-4.25v-8.5z M8.5 11.75L16 16l7.5-4.25 M16 16v8.5" fill="none" stroke="#fff" stroke-width="1.9" stroke-linejoin="round"/>
-    </svg>
-    <span>Pulp</span>
-  </div>
+  <div class="login-shell">
+    <div class="login-brand">
+      {% include "brand.html" %}
+    </div>
 
-  <main class="login-card">
-    <h1>Sign in</h1>
-    <p class="lead">Use your account to browse and manage packages.</p>
+    <main class="login-card">
+      <h1>Sign in to Pulp</h1>
 
-    {% if let Some(msg) = notice %}
-    <div class="alert alert-success" role="status">{{ msg }}</div>
-    {% endif %}
-
-    {% if let Some(err) = error %}
-    <div class="alert alert-error" role="alert">{{ err }}</div>
-    {% endif %}
-
-    {% if oidc_enabled %}
-    <a href="/auth/oidc/login?next={{ next }}" class="btn btn-oidc btn-block">{{ oidc_button_label }}</a>
-    {% endif %}
-
-    {% if let Some(proxy_url) = proxy_login_url %}
-      {% if oidc_enabled %}
-      <a href="{{ proxy_url }}" class="btn btn-secondary btn-block mt-2">Sign in with single sign-on</a>
-      {% else %}
-      <a href="{{ proxy_url }}" class="btn btn-oidc btn-block">Sign in with SSO</a>
+      {% if let Some(msg) = notice %}
+      <div class="alert alert-success" role="status">{{ msg }}</div>
       {% endif %}
-    {% endif %}
 
-    {% if (oidc_enabled || proxy_login_url.is_some()) && basic_enabled %}
-    <div class="divider"><span>or use a username and password</span></div>
-    {% endif %}
+      {% if let Some(err) = error %}
+      <div class="alert alert-error" role="alert">{{ err }}</div>
+      {% endif %}
 
-    {% if basic_enabled %}
-    <form method="post" action="/login/basic">
-      <input type="hidden" name="next" value="{{ next }}">
-      <div class="form-group">
-        <label for="username">Username</label>
-        <input id="username" name="username" type="text" autocomplete="username" required autofocus>
-      </div>
-      <div class="form-group">
-        <label for="password">Password</label>
-        <div class="nx-password-wrap">
-          <input id="password" name="password" type="password" autocomplete="current-password" required>
-          <button type="button" class="nx-password-toggle" data-password-toggle="password" aria-pressed="false" aria-label="Show password">Show</button>
+      {% if oidc_enabled %}
+      <a href="/auth/oidc/login?next={{ next }}" class="btn btn-oidc btn-block">{{ oidc_button_label }}</a>
+      {% endif %}
+
+      {% if let Some(proxy_url) = proxy_login_url %}
+        {% if oidc_enabled %}
+        <a href="{{ proxy_url }}" class="btn btn-secondary btn-block mt-2">Sign in with single sign-on</a>
+        {% else %}
+        <a href="{{ proxy_url }}" class="btn btn-oidc btn-block">Sign in with SSO</a>
+        {% endif %}
+      {% endif %}
+
+      {% if (oidc_enabled || proxy_login_url.is_some()) && basic_enabled %}
+      <div class="divider"><span>or use a username and password</span></div>
+      {% endif %}
+
+      {% if basic_enabled %}
+      <form method="post" action="/login/basic">
+        <input type="hidden" name="next" value="{{ next }}">
+        <div class="form-group">
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text" autocomplete="username" required autofocus>
         </div>
-      </div>
-      <button type="submit" class="btn btn-primary btn-block mt-2">Sign in</button>
-    </form>
-    {% endif %}
+        <div class="form-group">
+          <label for="password">Password</label>
+          <div class="nx-password-wrap">
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+            <button type="button" class="nx-password-toggle" data-password-toggle="password" aria-pressed="false" aria-label="Show password">Show</button>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-block mt-2">Sign in</button>
+      </form>
+      {% endif %}
 
-    {% if allow_anonymous_browse %}
-    <p class="text-center mt-4">
-      <a href="/">Browse public repositories without signing in</a>
-    </p>
-    {% endif %}
-  </main>
+      {% if allow_anonymous_browse %}
+      <p class="text-center mt-4">
+        <a href="/">Browse public repositories</a>
+      </p>
+      {% endif %}
+    </main>
 
-  <div class="login-footer">
-    <span title="{{ pulp_url }}">Connected to <span class="mono">{{ pulp_url }}</span></span>
-    <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Switch theme" aria-label="Switch theme" aria-pressed="false">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-      </svg>
-    </button>
+    <div class="login-footer">
+      <span class="mono truncate" title="{{ pulp_url }}">{{ pulp_url }}</span>
+      <button type="button" id="nx-theme-toggle" class="nx-icon-btn" title="Switch theme" aria-label="Switch theme" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+    </div>
   </div>
+  <div class="login-art">{% include "package_art.html" %}</div>
 </body>
 </html>

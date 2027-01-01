@@ -1,70 +1,79 @@
 {% extends "base.html" %}
-{% block title %}Home{% endblock %}
+{% block title %}Overview{% endblock %}
 {% block content %}
-<div class="nx-welcome-hero">
-  <h1>Welcome back</h1>
-  <p>Find packages, upload new ones, and see what has changed lately.</p>
-  <form action="/search" method="get" class="nx-hero-search" role="search">
-    <input type="search" name="q" aria-label="Search packages" placeholder="Search packages, images, or files">
-    <button type="submit" class="btn btn-primary">Search</button>
-  </form>
-</div>
-
-<div class="stat-grid">
-  <div class="stat-card">
-    <div class="stat-label">Repositories</div>
-    <div class="stat-value">{{ repo_total }}</div>
-  </div>
-  <div class="stat-card">
-    <div class="stat-label">Artifacts</div>
-    <div class="stat-value">{{ artifact_total }}</div>
-  </div>
-  <div class="stat-card">
-    <div class="stat-label">Storage used</div>
-    <div class="stat-value">{{ storage_used_human }}</div>
+<div class="nx-page-header">
+  <h1>Overview</h1>
+  <div class="header-actions">
+    <a href="/repositories/new" class="btn btn-secondary">
+      Create repository
+    </a>
+    <a href="/artifacts/upload" class="btn btn-primary">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 15v5h16v-5M12 16V4m-6 6 6-6 6 6"/></svg>
+      Upload
+    </a>
   </div>
 </div>
 
-<div class="card">
-  <div class="card-header">
-    <h2>Formats</h2>
-    <a href="/browse" class="small">Browse all</a>
-  </div>
-  <div class="list">
+<div class="card overview-totals">
+  <a href="/repositories">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>
+    <span>Repositories<strong>{{ repo_total }}</strong></span>
+  </a>
+  <a href="/artifacts">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5"/></svg>
+    <span>Artifacts<strong>{{ artifact_total }}</strong></span>
+  </a>
+  <a href="/system?section=info">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14 6 5h12l4 9M15 17h1m2 0h1"/><rect x="2" y="14" width="20" height="6" rx="2"/></svg>
+    <span>Storage used<strong>{{ storage_used_human }}</strong></span>
+  </a>
+</div>
+
+<div class="overview-grid">
+  <section class="card repo-preview">
+    <div class="card-header">
+      <h2>Repositories</h2>
+      <a href="/browse" class="small">Browse all</a>
+    </div>
+    {% if repos.is_empty() %}
+    <div class="empty-state"><p>No repositories yet.</p><a href="/repositories/new">Create a repository</a></div>
+    {% else %}
+    {% include "repository_list.html" %}
+    {% endif %}
+  </section>
+  <section class="card formats">
+    <div class="card-header"><h2>Repositories by format</h2></div>
+    {% if repo_total == 0 %}
+    <div class="empty-state"><p>No formats in use.</p></div>
+    {% endif %}
     {% for card in plugin_cards %}
-    {% if card.spec.installed %}
-    <a href="/browse?format={{ card.spec.id }}" class="list-item">
-      <span class="badge badge-{{ card.spec.color }}">{{ card.spec.short_badge }}</span>
-      <div class="list-item-main">
-        <div class="list-item-title">{{ card.spec.display_name }}</div>
-      </div>
-      <div class="list-item-aside">{{ card.repo_count }} {% if card.repo_count == 1 %}repository{% else %}repositories{% endif %}</div>
+    {% if card.repo_count > 0 %}
+    <a href="/browse?format={{ card.spec.id }}" class="format-row">
+      <span>{{ card.spec.display_name }}</span>
+      <meter aria-hidden="true" min="0" max="{{ repo_total }}" value="{{ card.repo_count }}"></meter>
+      <span>{{ card.repo_count }}</span>
     </a>
     {% endif %}
     {% endfor %}
-  </div>
-  {% if has_uninstalled %}
-  <details class="disclosure flush">
-    <summary>Not installed <span class="muted">· formats Pulp doesn't have a plugin for</span></summary>
-    <div class="disclosure-body">
-      <div class="list">
+    {% if has_unused_formats %}
+    <details class="disclosure flush">
+      <summary>Other formats</summary>
+      <ul class="disclosure-body">
         {% for card in plugin_cards %}
-        {% if !card.spec.installed %}
-        <div class="list-item">
-          <span class="badge badge-{{ card.spec.color }}">{{ card.spec.short_badge }}</span>
-          <div class="list-item-main">
-            <div class="list-item-title">{{ card.spec.display_name }}</div>
-          </div>
-        </div>
+        {% if card.repo_count == 0 %}
+        <li class="row-between">
+          {% if card.spec.installed %}
+          <a href="/browse?format={{ card.spec.id }}">{{ card.spec.display_name }}</a><span>0 repositories</span>
+          {% else %}
+          <span>{{ card.spec.display_name }}</span><span>Not installed</span>
+          {% endif %}
+        </li>
         {% endif %}
         {% endfor %}
-      </div>
-    </div>
-  </details>
-  {% endif %}
-</div>
-
-<div class="grid-2">
+      </ul>
+    </details>
+    {% endif %}
+  </section>
   <div class="card">
     <div class="card-header">
       <h2>Recent tasks</h2>
@@ -78,7 +87,7 @@
       <a href="/tasks/{{ t.id_str() }}" class="list-item">
         <div class="list-item-main">
           <div class="list-item-title">{{ t.name.as_deref().unwrap_or("task") }}</div>
-          <div class="list-item-meta">{{ t.pulp_created.as_deref().unwrap_or("") }}</div>
+          {% if let Some(created) = t.pulp_created %}<time class="list-item-meta" datetime="{{ created }}">{{ created }}</time>{% endif %}
         </div>
         <span class="badge state-{{ t.state_str() }}">{{ t.state_str() }}</span>
       </a>
@@ -100,6 +109,7 @@
       <div class="list-item">
         <div class="list-item-main">
           <div class="list-item-title">{{ a.action }}</div>
+          <time class="list-item-meta" datetime="{{ a.created_at.to_rfc3339() }}">{{ a.created_at.format("%Y-%m-%d %H:%M UTC") }}</time>
           <div class="list-item-meta">{{ a.actor_username }}{% if !a.resource.is_empty() %} · {{ a.resource }}{% endif %}</div>
         </div>
         <span class="badge state-{{ a.status }}">{{ a.status }}</span>

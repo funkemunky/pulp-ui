@@ -2894,7 +2894,7 @@ async fn test_anonymous_public_repositories_view_and_isolation() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let auth_html = String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(auth_html.contains("<h1>Welcome back</h1>"));
+    assert!(auth_html.contains("<h1>Overview</h1>"));
 
     // 4. Disabling auth_allow_anonymous_browse in /system/security immediately locks down GET /
     let disable_body = serde_urlencoded::to_string([

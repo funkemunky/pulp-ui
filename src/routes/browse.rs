@@ -34,12 +34,6 @@ struct BrowseIndexTemplate {
     search: String,
 }
 
-impl BrowseIndexTemplate {
-    pub fn urlenc(&self, s: &str) -> String {
-        urlencoding::encode(s).into_owned()
-    }
-}
-
 #[derive(Deserialize)]
 pub struct BrowseRepoQuery {
     pub version: Option<String>,
@@ -241,7 +235,7 @@ pub async fn browse_index(
         nav,
         repos,
         all_plugins,
-        selected_format,
+        selected_format: filter_plugin.unwrap_or_else(|| "all".into()),
         search,
     })
     .into_response()

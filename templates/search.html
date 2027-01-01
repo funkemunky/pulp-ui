@@ -65,15 +65,13 @@
 
 {% if !has_searched %}
 <div class="card">
-  <div class="empty-state">
-    <p>Type a name or checksum above to search, or pick a format to see everything in it.</p>
-    <div class="nx-pill-bar mt-3">
-      {% for p in all_plugins %}
-        {% if p.installed && !p.content_types.is_empty() %}
-        <a href="/search?format={{ p.id }}" class="nx-pill">{{ p.display_name }}</a>
-        {% endif %}
-      {% endfor %}
-    </div>
+  <div class="card-header"><h2>Search by format</h2></div>
+  <div class="format-links">
+    {% for p in all_plugins %}
+      {% if p.installed && !p.content_types.is_empty() %}
+      <a href="/search?format={{ p.id }}" class="repo-format" data-format="{{ p.id }}">{{ p.display_name }}</a>
+      {% endif %}
+    {% endfor %}
   </div>
 </div>
 {% else %}
