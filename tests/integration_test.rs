@@ -220,6 +220,10 @@ async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
         .route("/pulp/api/v3/uploads/", post(mock_init_upload))
         .route("/pulp/api/v3/uploads/{id}/", put(mock_put_upload_chunk))
         .route("/pulp/api/v3/uploads/{id}/commit/", post(mock_commit_upload))
+        .route(
+            "/pulp/api/v3/remotes/{plugin}/{flavor}/",
+            get(mock_empty_page).post(mock_create_remote),
+        )
         .route("/pulp/api/v3/tasks/", get(mock_list_tasks))
         .route("/pulp/api/v3/tasks/{id}/", get(mock_get_task))
         .route("/pulp/api/v3/domains/", get(mock_empty_page))
@@ -236,6 +240,19 @@ async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
     });
 
     (base_url, state)
+}
+
+async fn mock_create_remote(
+    Path((plugin, flavor)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    if (plugin.as_str(), flavor.as_str()) == ("container", "container") {
+        assert_eq!(body["upstream_name"], "owner/image");
+        assert_eq!(body["url"], "https://ghcr.io");
+    } else {
+        assert!(body.get("upstream_name").is_none());
+    }
+    (StatusCode::CREATED, Json(body))
 }
 
 fn record_headers(st: &mut MockPulpState, headers: &HeaderMap) {
@@ -1112,6 +1129,51 @@ async fn login_and_get_cookie_csrf(app: &Router, state: &AppState) -> (String, S
     let session_id = cookie_pair.split_once('=').unwrap().1;
     let sess = state.store.get_session(session_id).await.unwrap().unwrap();
     (cookie_pair, sess.csrf_token)
+}
+
+#[tokio::test]
+async fn test_container_remote_forwards_required_upstream_name() {
+    let (pulp_url, _) = start_mock_pulp().await;
+    let config = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    let (app, state) = build_test_app(config).await;
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+
+    let page = app
+        .clone()
+        .oneshot(Request::get("/remotes").header(COOKIE, &cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = page.into_body().collect().await.unwrap().to_bytes();
+    assert!(std::str::from_utf8(&html).unwrap().contains(r#"name="upstream_name""#));
+
+    for (format, image, status) in [
+        ("container::container", "  ", StatusCode::BAD_REQUEST),
+        ("container::container", " owner/image ", StatusCode::SEE_OTHER),
+        ("container::pull-through", "", StatusCode::SEE_OTHER),
+        ("file::file", "owner/image", StatusCode::SEE_OTHER),
+    ] {
+        let body = serde_urlencoded::to_string([
+            ("_csrf", csrf.as_str()),
+            ("plugin_flavor", format),
+            ("name", "my-remote"),
+            ("url", "https://ghcr.io"),
+            ("upstream_name", image),
+        ])
+        .unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/remotes")
+                    .header(COOKIE, &cookie)
+                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{format}, image {image:?}");
+    }
 }
 
 // =========================================================================

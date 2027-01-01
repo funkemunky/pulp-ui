@@ -63,6 +63,7 @@ pub struct CreateRemoteForm {
     pub plugin_flavor: String, // "plugin::flavor"
     pub name: String,
     pub url: String,
+    pub upstream_name: Option<String>,
     pub policy: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,
@@ -142,6 +143,19 @@ pub async fn create_remote(
         "name": form.name.trim(),
         "url": form.url.trim(),
     });
+    if (plugin_id, flavor) == ("container", "container") {
+        let upstream_name = form
+            .upstream_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                AppError::BadRequest(
+                    "Enter the upstream image repository, such as owner/image for ghcr.io.".into(),
+                )
+            })?;
+        payload["upstream_name"] = json!(upstream_name);
+    }
     if let Some(p) = form.policy.as_deref().filter(|s| !s.trim().is_empty()) {
         payload["policy"] = json!(p.trim());
     }

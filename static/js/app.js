@@ -392,6 +392,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Initialize Nexus Upload Repository Picker & Maven Multi-Asset Upload Form
   initUploadRepoPicker();
   initMavenUploadForm();
+  initRemoteForm();
   initSecurityRealmsForm();
   initCronScheduleForms();
 });
@@ -731,6 +732,24 @@ function initUploadRepoPicker() {
 
   if (formatSel) formatSel.addEventListener("change", applyFilter);
   if (searchInput) searchInput.addEventListener("input", applyFilter);
+}
+
+function initRemoteForm() {
+  const format = document.getElementById("rem-plugin-flavor");
+  const field = document.getElementById("rem-upstream-name-field");
+  const input = document.getElementById("rem-upstream-name");
+  if (!format || !field || !input) return;
+
+  function updateImageField() {
+    const isContainerMirror = format.value === "container::container";
+    field.hidden = !isContainerMirror;
+    input.disabled = !isContainerMirror;
+    input.required = isContainerMirror;
+  }
+
+  format.addEventListener("change", updateImageField);
+  window.addEventListener("pageshow", updateImageField);
+  updateImageField();
 }
 
 function initMavenUploadForm() {

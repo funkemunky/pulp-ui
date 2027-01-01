@@ -25,7 +25,12 @@
       </div>
       <div class="form-row">
         <div class="form-group"><label for="rem-name">Name</label><input id="rem-name" type="text" name="name" placeholder="upstream-mirror" required></div>
-        <div class="form-group"><label for="rem-url">Upstream URL</label><input id="rem-url" type="url" name="url" placeholder="https://registry-1.docker.io" required></div>
+        <div class="form-group"><label for="rem-url">Upstream URL</label><input id="rem-url" type="url" name="url" required></div>
+      </div>
+      <div id="rem-upstream-name-field" class="form-group">
+        <label for="rem-upstream-name">Upstream image repository</label>
+        <input id="rem-upstream-name" type="text" name="upstream_name" placeholder="owner/image" aria-describedby="rem-upstream-name-help" spellcheck="false" autocapitalize="none">
+        <p id="rem-upstream-name-help" class="hint">Required for container remotes. For ghcr.io/owner/image:latest, enter https://ghcr.io as the upstream URL and owner/image here.</p>
       </div>
       <details class="disclosure">
         <summary>Advanced <span class="muted">· optional</span></summary>
