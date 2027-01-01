@@ -1,4 +1,5 @@
-// Pulp Repository Manager — Nexus 3 UX helpers (works seamlessly with HTMX)
+// Keep page helpers scoped so full HTML form responses can initialize them again.
+(() => {
 document.addEventListener("DOMContentLoaded", () => {
   // Attach CSRF token from meta tag to every HTMX request
   document.body.addEventListener("htmx:configRequest", (evt) => {
@@ -140,15 +141,18 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     evt.preventDefault();
+    const submitter = evt.submitter;
     const actionLabel = form.getAttribute("data-confirm-action") || "Confirm";
     openConfirmModal(msg, actionLabel, () => {
       form.dataset.confirmed = "1";
-      if (typeof form.requestSubmit === "function") {
-        form.requestSubmit();
-      } else {
-        form.submit();
-      }
+      form.requestSubmit(submitter ?? undefined);
     });
+  });
+
+  document.addEventListener("submit", submitPageForm);
+  document.querySelector("[data-dismiss-request-error]")?.addEventListener("click", () => {
+    hideRequestError();
+    if (requestErrorTrigger?.isConnected) requestErrorTrigger.focus();
   });
 
   // Keyboard support for search table rows & password visibility toggles
@@ -192,12 +196,15 @@ document.addEventListener("DOMContentLoaded", () => {
       target.removeAttribute("aria-busy");
     }
   });
-  document.body.addEventListener("htmx:responseError", () => {
-    showToast("Request failed. Please check your connection or permissions.");
+  document.body.addEventListener("htmx:responseError", (evt) => {
+    const xhr = evt.detail.xhr;
+    showRequestError(readFormError(xhr.responseText) || `The server returned HTTP ${xhr.status}.`);
   });
-  document.body.addEventListener("htmx:sendError", () => {
-    showToast("Network error while contacting server.");
-  });
+  for (const event of ["htmx:sendError", "htmx:timeout"]) {
+    document.body.addEventListener(event, () => {
+      showRequestError("Could not reach the server. Check your connection before trying again.");
+    });
+  }
 
   // Delegated click handler (works for dynamically swapped HTMX partials)
   document.addEventListener("click", async (evt) => {
@@ -491,7 +498,7 @@ function openConfirmModal(message, actionLabel, onConfirm) {
   okBtn.textContent = actionLabel || "Confirm";
   okBtn.onclick = () => {
     const fn = pendingConfirmAction;
-    closeConfirmModal(false);
+    closeConfirmModal(true);
     if (fn) fn();
   };
   backdrop.classList.remove("hidden");
@@ -510,6 +517,92 @@ function closeConfirmModal(restoreFocus) {
     lastConfirmTrigger.focus();
   }
   lastConfirmTrigger = null;
+}
+
+const pendingPageForms = new WeakSet();
+let requestErrorTrigger = null;
+
+function hideRequestError() {
+  const alert = document.getElementById("nx-request-alert");
+  if (alert) alert.hidden = true;
+}
+
+function showRequestError(message, trigger = document.activeElement) {
+  const alert = document.getElementById("nx-request-alert");
+  const text = document.getElementById("nx-request-error");
+  if (!alert || !text) return;
+  requestErrorTrigger = trigger instanceof HTMLElement ? trigger : null;
+  text.textContent = "";
+  alert.hidden = false;
+  text.textContent = message;
+}
+
+function readFormError(html) {
+  const response = document.createElement("template");
+  response.innerHTML = html;
+  return response.content.querySelector("[data-form-error]")?.textContent.trim();
+}
+
+async function submitPageForm(evt) {
+  const form = evt.target;
+  if (evt.defaultPrevented || !(form instanceof HTMLFormElement) || form.method !== "post") return;
+  const action = new URL(form.action);
+  if (action.origin !== location.origin || (form.target && form.target !== "_self")) return;
+
+  evt.preventDefault();
+  if (pendingPageForms.has(form)) return;
+  const submitter = evt.submitter;
+  const fields = new FormData(form, submitter);
+  const body = form.enctype === "multipart/form-data" ? fields : new URLSearchParams(fields);
+
+  pendingPageForms.add(form);
+  hideRequestError();
+  form.setAttribute("aria-busy", "true");
+  if (submitter) submitter.disabled = true;
+  try {
+    const response = await fetch(action, {
+      method: "POST",
+      body,
+      headers: { "X-Pulp-Form": "true" },
+      redirect: "error",
+    });
+    const destination = response.headers.get("X-Pulp-Location");
+    if (destination) {
+      const url = new URL(destination, action);
+      if (!["http:", "https:"].includes(url.protocol)) throw new Error("Invalid form destination");
+      const error = url.origin === location.origin && (
+        url.searchParams.get("error") ||
+        (url.searchParams.get("kind") === "error" && url.searchParams.get("msg"))
+      );
+      if (error) {
+        showRequestError(error, submitter);
+      } else {
+        location.assign(url);
+      }
+      return;
+    }
+
+    const html = await response.text();
+    const error = readFormError(html);
+    if (error || !response.ok) {
+      showRequestError(error || `The server returned HTTP ${response.status}.`, submitter);
+      return;
+    }
+
+    // Some successful POSTs render a full page, including uploads and newly issued API keys.
+    if (response.headers.get("Content-Type")?.startsWith("text/html")) {
+      if (action.href !== location.href) history.pushState(null, "", action);
+      document.open();
+      document.write(html);
+      document.close();
+    }
+  } catch {
+    showRequestError("Could not complete the request. Check your connection before trying again.", submitter);
+  } finally {
+    pendingPageForms.delete(form);
+    form.removeAttribute("aria-busy");
+    if (submitter) submitter.disabled = false;
+  }
 }
 
 let toastTimer = null;
@@ -740,16 +833,23 @@ function initRemoteForm() {
   const input = document.getElementById("rem-upstream-name");
   if (!format || !field || !input) return;
 
-  function updateImageField() {
+  const policy = document.getElementById("rem-policy");
+  const pullThroughHelp = document.getElementById("rem-pull-through-policy");
+  if (!policy || !pullThroughHelp) return;
+
+  function updateRemoteFields() {
+    const isPullThrough = format.value === "container::pull-through";
+    policy.disabled = isPullThrough;
+    pullThroughHelp.hidden = !isPullThrough;
     const isContainerMirror = format.value === "container::container";
     field.hidden = !isContainerMirror;
     input.disabled = !isContainerMirror;
     input.required = isContainerMirror;
   }
 
-  format.addEventListener("change", updateImageField);
-  window.addEventListener("pageshow", updateImageField);
-  updateImageField();
+  format.addEventListener("change", updateRemoteFields);
+  window.addEventListener("pageshow", updateRemoteFields);
+  updateRemoteFields();
 }
 
 function initMavenUploadForm() {
@@ -769,7 +869,6 @@ function initMavenUploadForm() {
   const pomPreviewWrap = document.getElementById("nx-maven-pom-preview-wrap");
   const pomPreview = document.getElementById("nx-maven-pom-preview");
   const errBox = document.getElementById("nx-maven-validation-error");
-  const submitBtn = document.getElementById("nx-maven-submit");
 
   let nextIdx = 1;
   let pomSuppressedPrevCheck = genPomCheck ? genPomCheck.checked : true;
@@ -1068,10 +1167,6 @@ function initMavenUploadForm() {
       }
     }
 
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.textContent = "Uploading...";
-    }
   });
 }
 
@@ -1295,3 +1390,4 @@ function initCronScheduleForms() {
     sync();
   });
 }
+})();

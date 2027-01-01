@@ -252,6 +252,12 @@ async fn mock_create_remote(
     } else {
         assert!(body.get("upstream_name").is_none());
     }
+    if (plugin.as_str(), flavor.as_str()) == ("container", "pull-through") {
+        assert!(body.get("policy").is_none());
+    }
+    if body["name"] == "rejected" {
+        return (StatusCode::BAD_REQUEST, Json(json!({"detail": "Remote already exists."})));
+    }
     (StatusCode::CREATED, Json(body))
 }
 
@@ -1147,32 +1153,41 @@ async fn test_container_remote_forwards_required_upstream_name() {
     let html = page.into_body().collect().await.unwrap().to_bytes();
     assert!(std::str::from_utf8(&html).unwrap().contains(r#"name="upstream_name""#));
 
-    for (format, image, status) in [
-        ("container::container", "  ", StatusCode::BAD_REQUEST),
-        ("container::container", " owner/image ", StatusCode::SEE_OTHER),
-        ("container::pull-through", "", StatusCode::SEE_OTHER),
-        ("file::file", "owner/image", StatusCode::SEE_OTHER),
+    for (format, image, policy, name, enhanced, status) in [
+        ("container::container", "  ", "", "my-remote", true, StatusCode::BAD_REQUEST),
+        ("container::container", " owner/image ", "", "my-remote", true, StatusCode::OK),
+        ("container::container", "owner/image", "", "rejected", true, StatusCode::BAD_REQUEST),
+        ("container::pull-through", "", "immediate", "my-remote", false, StatusCode::SEE_OTHER),
+        ("file::file", "owner/image", "immediate", "my-remote", false, StatusCode::SEE_OTHER),
     ] {
         let body = serde_urlencoded::to_string([
             ("_csrf", csrf.as_str()),
             ("plugin_flavor", format),
-            ("name", "my-remote"),
+            ("name", name),
             ("url", "https://ghcr.io"),
             ("upstream_name", image),
+            ("policy", policy),
         ])
         .unwrap();
-        let response = app
-            .clone()
-            .oneshot(
-                Request::post("/remotes")
-                    .header(COOKIE, &cookie)
-                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let mut request = Request::post("/remotes")
+            .header(COOKIE, &cookie)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if enhanced {
+            request = request.header("x-pulp-form", "true");
+        }
+        let response = app.clone().oneshot(request.body(Body::from(body)).unwrap()).await.unwrap();
         assert_eq!(response.status(), status, "{format}, image {image:?}");
+        if status == StatusCode::OK {
+            assert_eq!(response.headers()["x-pulp-location"], "/remotes?msg=Remote+created");
+            assert!(!response.headers().contains_key(LOCATION));
+        } else if status == StatusCode::BAD_REQUEST {
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let html = std::str::from_utf8(&body).unwrap();
+            assert!(html.contains("data-form-error"));
+            if name == "rejected" {
+                assert!(html.contains("Remote already exists."));
+            }
+        }
     }
 }
 

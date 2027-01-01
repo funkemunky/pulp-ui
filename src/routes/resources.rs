@@ -156,8 +156,11 @@ pub async fn create_remote(
             })?;
         payload["upstream_name"] = json!(upstream_name);
     }
-    if let Some(p) = form.policy.as_deref().filter(|s| !s.trim().is_empty()) {
-        payload["policy"] = json!(p.trim());
+    // Pulp uses its fixed on-demand policy for registry-wide pull-through remotes.
+    if (plugin_id, flavor) != ("container", "pull-through") {
+        if let Some(policy) = form.policy.as_deref().map(str::trim).filter(|policy| !policy.is_empty()) {
+            payload["policy"] = json!(policy);
+        }
     }
     if let Some(u) = form.username.as_deref().filter(|s| !s.trim().is_empty()) {
         payload["username"] = json!(u.trim());

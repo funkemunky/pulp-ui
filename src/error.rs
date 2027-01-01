@@ -75,7 +75,7 @@ impl AppError {
   <main class="error-card">
     <div class="error-code">{code}</div>
     <h1>{reason}</h1>
-    <p class="error-message">{escaped}</p>
+    <p class="error-message" data-form-error>{escaped}</p>
     <div class="error-actions">
       <a class="btn btn-primary" href="/">Return to Dashboard</a>
       <a class="btn btn-secondary" href="javascript:history.back()">Go Back</a>

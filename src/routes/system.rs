@@ -837,10 +837,7 @@ pub async fn raw_api_console(
         _ => state.pulp.get_json::<Value>(path, domain, &auth).await,
     };
 
-    let formatted = match result {
-        Ok(val) => serde_json::to_string_pretty(&val).unwrap_or_default(),
-        Err(e) => format!("ERROR: {e}"),
-    };
+    let formatted = serde_json::to_string_pretty(&result?).unwrap_or_default();
     Ok(render_system(state, user, "api", None, Some(formatted), path.to_string()).await)
 }
 

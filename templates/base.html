@@ -47,7 +47,7 @@
       <form method="post" action="/domain/switch" class="inline-form">
         <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
         <input type="hidden" name="redirect_to" value="/">
-        <select name="domain" onchange="this.form.submit()" class="nx-domain-select" aria-label="Domain">
+        <select name="domain" onchange="this.form.requestSubmit()" class="nx-domain-select" aria-label="Domain">
           {% for d in nav.available_domains %}
           <option value="{{ d }}" {% if d.as_str() == nav.active_domain.as_str() %}selected{% endif %}>{{ d }}</option>
           {% endfor %}
@@ -233,5 +233,6 @@
   </div>
 
   <div id="nx-toast" class="nx-toast" role="status" aria-live="polite"></div>
+  {% include "request_alert.html" %}
 </body>
 </html>

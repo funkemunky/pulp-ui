@@ -38,10 +38,12 @@
           <div class="form-group">
             <label for="rem-policy">Download policy</label>
             <select id="rem-policy" name="policy">
+              <option value="">Use the server default</option>
               <option value="immediate">immediate (download everything when syncing)</option>
               <option value="on_demand">on_demand (download when a client asks)</option>
               <option value="streamed">streamed (pass through without storing)</option>
             </select>
+            <p id="rem-pull-through-policy" class="hint" hidden>Pull-through remotes download and cache images on demand.</p>
           </div>
           <div class="form-row">
             <div class="form-group"><label for="rem-username">Username</label><input id="rem-username" type="text" name="username"></div>

@@ -295,6 +295,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/system/api", post(routes::system::raw_api_console))
         .route("/system/client-setup", get(routes::system::client_setup_page))
         .merge(upload_routes)
+        .layer(middleware::from_fn(routes::form_redirect_middleware))
         .merge(proxy_routes)
         .layer(middleware::from_fn_with_state(
             state.clone(),

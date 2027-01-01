@@ -2999,3 +2999,29 @@ h1 .badge {
   background: var(--danger-hover);
   border-color: var(--danger-hover);
 }
+
+.nx-request-alert {
+  position: fixed;
+  inset: auto 16px 16px auto;
+  z-index: 700;
+  display: flex;
+  align-items: start;
+  gap: 16px;
+  width: min(440px, calc(100% - 32px));
+  padding: 16px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+}
+
+.nx-request-alert[hidden] { display: none; }
+.nx-request-alert strong { color: var(--danger); }
+.nx-request-alert p {
+  margin-top: 4px;
+  max-height: 32vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.nx-request-alert .btn { margin-left: auto; }

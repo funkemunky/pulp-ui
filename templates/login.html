@@ -25,7 +25,7 @@
       {% endif %}
 
       {% if let Some(err) = error %}
-      <div class="alert alert-error" role="alert">{{ err }}</div>
+      <div class="alert alert-error" data-form-error role="alert">{{ err }}</div>
       {% endif %}
 
       {% if oidc_enabled %}
@@ -79,5 +79,6 @@
     </div>
   </div>
   <div class="login-art">{% include "package_art.html" %}</div>
+  {% include "request_alert.html" %}
 </body>
 </html>

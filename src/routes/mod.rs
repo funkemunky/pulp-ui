@@ -225,6 +225,20 @@ pub async fn readyz(State(state): State<AppState>) -> Response {
         .into_response()
 }
 
+/// Let enhanced forms handle the destination before the browser follows a POST redirect.
+pub async fn form_redirect_middleware(req: Request, next: Next) -> Response {
+    let enhanced = req.method() == axum::http::Method::POST
+        && req.headers().get("x-pulp-form").is_some_and(|value| value == "true");
+    let mut response = next.run(req).await;
+    if enhanced && response.status() == StatusCode::SEE_OTHER {
+        if let Some(location) = response.headers_mut().remove(axum::http::header::LOCATION) {
+            response.headers_mut().insert("x-pulp-location", location);
+            *response.status_mut() = StatusCode::OK;
+        }
+    }
+    response
+}
+
 pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();

@@ -32,7 +32,7 @@
 </div>
 
 {% if let Some(err) = error %}
-<div class="alert alert-error" role="alert">{{ err }}</div>
+<div class="alert alert-error" data-form-error role="alert">{{ err }}</div>
 {% endif %}
 
 {% if show_repo_picker %}

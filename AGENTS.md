@@ -190,6 +190,10 @@ Repository layout:
 - **Parallel GitHub Actions builds**
   - The AMD64 and ARM64 image jobs stage commit-specific images while Clippy and tests run. The multi-architecture publish job requires successful tests and builds for both architectures before updating release tags.
 
+- **In-page request errors**
+  - UI POST forms display a dismissible alert on failure, preserving form fields and selected files. Enhanced submissions receive redirect destinations through a response header. Native submissions and API clients retain their usual responses.
+  - Registry-wide container pull-through remotes use Pulp's fixed on-demand download policy. Other remotes can use the server default or an explicit policy.
+
 ### Latest Verification Results
 - `cargo clippy --all-targets -- -D warnings`: passed (0 warnings, 0 errors).
 - `cargo test`: 18/18 integration + 3 cron unit tests passed (`test_scheduled_sync_templates_and_runner`, `unit_content_tree_builder`, `unit_maven_pom_parsing_and_generation`, `unit_crypto_roundtrip_and_api_keys`, `unit_maven_gav_and_dynamic_plugin_discovery`, `test_health_login_dashboard_and_csrf`, `test_oidc_login_autoprovision_and_remote_user_header`, `test_api_keys_proxy_docker_gateway_and_chunked_upload`, `test_trusted_proxy_sso_headers`, `test_nexus_browse_tree_inspector_search_and_admin_features`, `test_nexus_maven_multi_asset_upload_flow`, `test_security_realms_and_auth_settings_ui`, `test_logout_clears_sessions_and_prevents_relogin_loop`, `test_anonymous_public_repositories_view_and_isolation`, `test_ui_accessibility_and_hig_compliance`, `test_plugin_discovery_singleflight_and_public_catalog_cache`, `test_maven_sync_tab_pull_through_and_sync_guard`, `test_enriched_repo_cache_respects_user_and_domain`).
