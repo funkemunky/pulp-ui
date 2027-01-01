@@ -120,6 +120,10 @@ impl PulpClient {
 
     /// Build a full upstream Pulp API URL respecting domains when enabled.
     pub fn api_url(&self, domain: Option<&str>, path: &str, domains_enabled: bool) -> String {
+        format!("{}{}", self.config.pulp_url, Self::api_href(domain, path, domains_enabled))
+    }
+
+    pub(crate) fn api_href(domain: Option<&str>, path: &str, domains_enabled: bool) -> String {
         let clean = path.trim_start_matches('/');
         // Core non-domain endpoints always live under /pulp/api/v3/.
         let is_global = clean.starts_with("status/")
@@ -131,10 +135,10 @@ impl PulpClient {
             || clean.starts_with("cargo/tokens/");
         if !is_global && domains_enabled {
             if let Some(d) = domain.filter(|s| !s.is_empty()) {
-                return format!("{}/pulp/{d}/api/v3/{clean}", self.config.pulp_url);
+                return format!("/pulp/{d}/api/v3/{clean}");
             }
         }
-        format!("{}/pulp/api/v3/{clean}", self.config.pulp_url)
+        format!("/pulp/api/v3/{clean}")
     }
 
     /// Convert a Pulp `pulp_href` (relative path starting with `/`) into a full upstream URL.

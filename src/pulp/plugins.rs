@@ -81,6 +81,23 @@ impl PluginSpec {
         self.repo_flavors.iter().find(|f| f.flavor == flavor)
     }
 
+    pub fn accepts_repository_remote(&self, repo_flavor: &str, remote_flavor: &str) -> bool {
+        if !self.repo_flavor_spec(repo_flavor).is_some_and(|repo| !repo.is_push_repo) {
+            return false;
+        }
+        if self.is_container() {
+            return repo_flavor == "container" && remote_flavor == "container";
+        }
+
+        // Some plugins use different names for repository and remote endpoints.
+        // Prefer a matching flavor when present, and keep differently named
+        // remotes that do not belong to a separate repository flavor.
+        self.remote_flavors.iter().any(|flavor| flavor == remote_flavor)
+            && (remote_flavor == repo_flavor
+                || (!self.remote_flavors.iter().any(|flavor| flavor == repo_flavor)
+                    && self.repo_flavor_spec(remote_flavor).is_none()))
+    }
+
     pub fn upload_content_path(&self) -> Option<&str> {
         if let Some(ref slug) = self.default_upload_content_type {
             self.content_types
@@ -504,10 +521,11 @@ pub fn discover_plugins(
                             }
                         }
                         "remotes" => {
-                            if let Some(entry) = map.get_mut(&plugin_id) {
-                                if !entry.remote_flavors.contains(&flavor) {
-                                    entry.remote_flavors.push(flavor);
-                                }
+                            let entry = map.entry(plugin_id.clone()).or_insert_with(|| {
+                                make_dynamic_plugin(&plugin_id, version_map.get(&plugin_id).cloned())
+                            });
+                            if !entry.remote_flavors.contains(&flavor) {
+                                entry.remote_flavors.push(flavor);
                             }
                         }
                         "publications" => {

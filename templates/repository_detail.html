@@ -548,6 +548,9 @@ cargo publish --registry pulp</div>
       <div class="form-group">
         <label for="edit-remote">Remote</label>
         <select id="edit-remote" name="remote">
+          {% if repo_remote_unlisted %}
+          <option selected disabled>Keep the current remote</option>
+          {% endif %}
           <option value="">None (hosted)</option>
           {% for rem in available_remotes %}
           <option value="{{ rem.pulp_href }}" {% if repo_remote == rem.pulp_href %}selected{% endif %}>{{ rem.name }} ({{ rem.url }})</option>

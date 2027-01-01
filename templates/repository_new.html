@@ -1,4 +1,9 @@
 {% extends "base.html" %}
+{% macro remote_options(remotes) %}
+  {% for remote in remotes.iter() %}
+  <option value="{{ remote.pulp_href }}">{{ remote.name }} ({{ remote.url }})</option>
+  {% endfor %}
+{% endmacro %}
 {% block title %}Create repository{% endblock %}
 {% block content %}
 <nav class="nx-breadcrumb" aria-label="Breadcrumb">
@@ -14,23 +19,17 @@
   </div>
 </div>
 
-{% if let Some(err) = error %}
-<div class="alert alert-error" data-form-error role="alert">{{ err }}</div>
-{% endif %}
-
 <div class="card repo-form">
-  <form method="post" action="/repositories/new">
+  <form method="post" action="/repositories/new" data-repository-form>
     <input type="hidden" name="_csrf" value="{{ nav.user.csrf_token }}">
     <div class="card-body">
       <div class="form-group">
         <label for="plugin_flavor">Format</label>
         <select id="plugin_flavor" name="plugin_flavor" required>
-          {% for p in plugins %}
-            {% for rf in p.repo_flavors %}
-            <option value="{{ p.id }}::{{ rf.flavor }}" {% if selected_plugin == p.id %}selected{% endif %}>
-              {{ p.display_name }} ({{ rf.label }}){% if !p.installed %} - not installed{% endif %}
-            </option>
-            {% endfor %}
+          {% for format in formats %}
+          <option value="{{ format.value }}" {% if selected_format == format.value %}selected{% endif %}>
+            {{ format.label }}{% if !format.installed %} - not installed{% endif %}
+          </option>
           {% endfor %}
         </select>
       </div>
@@ -49,13 +48,24 @@
         <summary>More options <span class="muted">· optional</span></summary>
         <div class="disclosure-body">
           <div class="form-group">
-            <label for="remote">Mirror a remote</label>
+            <label for="remote">Remote</label>
             <select id="remote" name="remote">
               <option value="">None (hosted repository)</option>
-              {% for r in remotes %}
-              <option value="{{ r.pulp_href }}">{{ r.name }} ({{ r.url }})</option>
+              {% for format in formats %}
+                {% if selected_format == format.value %}{% call remote_options(format.remotes) %}{% endif %}
               {% endfor %}
             </select>
+            {% for format in formats %}
+            <template data-repository-remotes="{{ format.value }}">{% call remote_options(format.remotes) %}</template>
+            {% endfor %}
+            <p class="hint" data-repository-remote-help="container::container" {% if selected_format != "container::container" %}hidden{% endif %}>
+              To mirror a GHCR image, <a href="/remotes?plugin=container">add a container remote</a>
+              with URL <code>https://ghcr.io</code> and upstream image repository <code>owner/image</code>.
+              To cache images across a registry on demand, use a pull-through remote with a pull-through distribution.
+            </p>
+            <p class="hint" data-repository-remote-help="container::container-push" {% if selected_format != "container::container-push" %}hidden{% endif %}>
+              Push repositories receive images directly from container clients.
+            </p>
           </div>
 
           <div class="form-group">

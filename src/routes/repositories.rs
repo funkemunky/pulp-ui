@@ -5,12 +5,13 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::auth::{verify_csrf, RequireWebUser};
+use crate::auth::{verify_csrf, AuthenticatedUser, RequireWebUser};
 use crate::error::{AppError, AppResult};
+use crate::pulp::plugins::RepoFlavorSpec;
 use crate::pulp::{
     content_to_view, id_from_href, str_field, upload_artifact_to_repo, upload_maven_component,
     ContentItemView, DistributionSummary, MavenComponentUploadRequest, PluginSpec,
-    PublicationSummary, RemoteSummary, RepositorySummary, format_name_for_plugin,
+    PublicationSummary, PulpClient, RemoteSummary, RepositorySummary, format_name_for_plugin,
     cron_templates, find_cron_template, CronSchedule, CronTemplate,
 };
 use crate::db::{NewSyncSchedule, SyncScheduleRecord};
@@ -42,10 +43,15 @@ struct RepoListTemplate {
 #[template(path = "repository_new.html")]
 struct RepoNewTemplate {
     nav: NavContext,
-    plugins: Vec<PluginSpec>,
-    selected_plugin: String,
+    formats: Vec<RepoFormatChoice>,
+    selected_format: String,
+}
+
+struct RepoFormatChoice {
+    value: String,
+    label: String,
+    installed: bool,
     remotes: Vec<RemoteSummary>,
-    error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +112,7 @@ struct RepoDetailTemplate {
     repo_remote: String,
     repo_remote_name: String,
     repo_remote_url: String,
+    repo_remote_unlisted: bool,
     repo_autopublish: bool,
     repo_retain_versions: String,
     latest_version_href: String,
@@ -310,15 +317,94 @@ pub async fn new_repository_page(
     let auth = user.upstream_auth();
     let plugins = state.pulp.plugins(&auth).await;
     let remotes = state.pulp.list_all_remotes(user.domain_opt(), &auth, None).await;
-    let selected_plugin = q.plugin.unwrap_or_default();
+    let format_choice = |plugin: &PluginSpec, flavor: &RepoFlavorSpec| {
+        RepoFormatChoice {
+            value: format!("{}::{}", plugin.id, flavor.flavor),
+            label: format!("{} ({})", plugin.display_name, flavor.label),
+            installed: plugin.installed,
+            remotes: remotes
+                .iter()
+                .filter(|remote| repository_remote_matches(plugin, &flavor.flavor, remote))
+                .cloned()
+                .collect(),
+        }
+    };
+    let formats: Vec<_> = plugins
+        .iter()
+        .flat_map(|plugin| {
+            plugin.repo_flavors.iter().map(move |flavor| format_choice(plugin, flavor))
+        })
+        .collect();
+    let selected_format = q
+        .plugin
+        .as_deref()
+        .and_then(|id| plugins.iter().find(|plugin| plugin.id == id))
+        .and_then(|plugin| {
+            plugin.primary_repo_flavor().map(|flavor| format!("{}::{}", plugin.id, flavor.flavor))
+        })
+        .or_else(|| formats.first().map(|format| format.value.clone()))
+        .unwrap_or_default();
     HtmlTemplate(RepoNewTemplate {
         nav,
-        plugins,
-        selected_plugin,
-        remotes,
-        error: None,
+        formats,
+        selected_format,
     })
     .into_response()
+}
+
+fn repository_remote_matches(plugin: &PluginSpec, repo_flavor: &str, remote: &RemoteSummary) -> bool {
+    !remote.pulp_href.is_empty()
+        && remote.plugin_id == plugin.id
+        && plugin.accepts_repository_remote(repo_flavor, &remote.flavor)
+}
+
+async fn validate_repository_remote(
+    state: &AppState,
+    user: &AuthenticatedUser,
+    plugin_id: &str,
+    repo_flavor: &str,
+    href: &str,
+    explicit: bool,
+) -> AppResult<()> {
+    let auth = user.upstream_auth();
+    let plugins = state.pulp.plugins(&auth).await;
+    let prefix = PulpClient::api_href(user.domain_opt(), "remotes/", state.pulp.domains_enabled().await);
+    let selection = href
+        .strip_prefix(&prefix)
+        .and_then(|path| path.strip_suffix('/'))
+        .and_then(|path| path.split_once('/'))
+        .and_then(|(plugin, rest)| rest.split_once('/').map(|(flavor, id)| (plugin, flavor, id)));
+    let compatible = selection.is_some_and(|(plugin, remote_flavor, id)| {
+        plugin == plugin_id
+            && !id.is_empty()
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            && plugins
+                .iter()
+                .find(|spec| spec.id == plugin_id)
+                .is_some_and(|spec| spec.accepts_repository_remote(repo_flavor, remote_flavor))
+    });
+    if !compatible {
+        let message = match (plugin_id, repo_flavor) {
+            ("container", "container") => "Choose a container image remote. For GHCR, use https://ghcr.io and enter owner/image as the upstream image repository. For registry-wide caching, use a pull-through remote and a pull-through distribution.",
+            ("container", "container-push") => "Push repositories receive images from container clients. Leave the remote empty.",
+            _ => "Choose a remote compatible with this repository format in the current domain.",
+        };
+        return Err(AppError::BadRequest(message.into()));
+    }
+    // An explicit choice must still exist and be visible to the caller. Pulp
+    // resolves an attached default itself, which can work without remote view permission.
+    if explicit {
+        match state.pulp.get_href_json::<Value>(href, &auth).await {
+            Ok(_) => {}
+            Err(AppError::Upstream(403 | 404, _)) => {
+                return Err(AppError::BadRequest(
+                    "This remote is no longer available. Choose a remote from the list.".into(),
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 pub async fn create_repository_submit(
@@ -342,8 +428,9 @@ pub async fn create_repository_submit(
     if let Some(desc) = form.description.as_deref().filter(|s| !s.trim().is_empty()) {
         payload["description"] = json!(desc.trim());
     }
-    if let Some(rem) = form.remote.as_deref().filter(|s| !s.trim().is_empty()) {
-        payload["remote"] = json!(rem.trim());
+    if let Some(remote) = form.remote.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        validate_repository_remote(&state, &user, plugin_id, flavor, remote, true).await?;
+        payload["remote"] = json!(remote);
     }
     if let Some(ret) = form
         .retain_repo_versions
@@ -502,12 +589,13 @@ pub async fn repository_detail(
         }
     }
 
-    let (raw_versions, available_remotes, all_pubs, all_dists) = tokio::join!(
+    let (raw_versions, mut available_remotes, all_pubs, all_dists) = tokio::join!(
         state.pulp.list_repo_versions(&repo_href, &auth),
         state.pulp.list_all_remotes(domain, &auth, Some(&plugin_id)),
         state.pulp.list_all_publications(domain, &auth, Some(&plugin_id)),
         state.pulp.list_all_distributions(domain, &auth, Some(&plugin_id)),
     );
+    available_remotes.retain(|remote| repository_remote_matches(&plugin, &flavor, remote));
     let raw_versions = raw_versions.unwrap_or_default();
     let versions: Vec<RepoVersionRow> = raw_versions
         .iter()
@@ -579,10 +667,12 @@ pub async fn repository_detail(
         .repo_flavor_spec(&flavor)
         .map(|f| f.supports_sync)
         .unwrap_or(!is_push_repo);
-    let (repo_remote_name, repo_remote_url) = available_remotes
+    let listed_remote = available_remotes
         .iter()
-        .find(|r| r.pulp_href == repo_remote)
-        .map(|r| (r.name.clone(), r.url.clone()))
+        .find(|remote| remote.pulp_href == repo_remote);
+    let repo_remote_unlisted = !repo_remote.is_empty() && listed_remote.is_none();
+    let (repo_remote_name, repo_remote_url) = listed_remote
+        .map(|remote| (remote.name.clone(), remote.url.clone()))
         .unwrap_or_default();
     let active_tab = q.tab.unwrap_or_else(|| "content".to_string());
     let can_schedule = supports_sync && !is_push_repo;
@@ -621,6 +711,7 @@ pub async fn repository_detail(
         repo_remote,
         repo_remote_name,
         repo_remote_url,
+        repo_remote_unlisted,
         repo_autopublish,
         repo_retain_versions,
         latest_version_href,
@@ -659,7 +750,7 @@ pub async fn sync_repository_submit(
         .iter()
         .find(|p| p.id == plugin_id)
         .and_then(|p| p.repo_flavor_spec(&flavor))
-        .map(|f| f.supports_sync)
+        .map(|f| f.supports_sync && !f.is_push_repo)
         .unwrap_or(true);
     if !supports_sync {
         let msg = if plugin_id == "maven" {
@@ -677,12 +768,24 @@ pub async fn sync_repository_submit(
         .into_response());
     }
 
-    let repo_href = format!("/pulp/api/v3/repositories/{plugin_id}/{flavor}/{id}/");
+    let repo = state
+        .pulp
+        .get_repository_raw(&plugin_id, &flavor, &id, user.domain_opt(), &auth)
+        .await?;
+    let repo_href = str_field(&repo, "pulp_href");
+    let remote = form.remote.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let default_remote = str_field(&repo, "remote");
+    let chosen_remote = remote
+        .or_else(|| (!default_remote.is_empty()).then_some(default_remote.as_str()))
+        .ok_or_else(|| AppError::BadRequest(
+            "This repository has no default remote. Choose a remote to sync.".into(),
+        ))?;
+    validate_repository_remote(&state, &user, &plugin_id, &flavor, chosen_remote, remote.is_some()).await?;
     let mirror = form.mirror.as_deref() == Some("on") || form.mirror.as_deref() == Some("true");
 
     let resp = match state
         .pulp
-        .sync_repository(&repo_href, form.remote.as_deref(), mirror, &auth)
+        .sync_repository(&repo_href, remote, mirror, &auth)
         .await
     {
         Ok(val) => val,
@@ -781,12 +884,20 @@ pub async fn create_sync_schedule_submit(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    if let Some(href) = remote_href.as_deref() {
-        if !href.starts_with("/pulp/") || !href.contains("/remotes/") || href.contains("..") {
-            return fail("Choose a remote from the list.");
-        }
-    } else if default_remote.is_empty() {
+    let Some(chosen_remote) = remote_href
+        .as_deref()
+        .or_else(|| (!default_remote.is_empty()).then_some(default_remote.as_str()))
+    else {
         return fail("This repository has no default remote. Choose a remote for the schedule.");
+    };
+    match validate_repository_remote(
+        &state, &user, &plugin_id, &flavor, chosen_remote, remote_href.is_some(),
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(AppError::BadRequest(message)) => return fail(&message),
+        Err(error) => return Err(error),
     }
 
     let existing = state
@@ -1137,8 +1248,6 @@ pub async fn update_repository_submit(
 ) -> AppResult<Response> {
     verify_csrf(&user, form._csrf.as_deref(), &headers)?;
     let auth = user.upstream_auth();
-    let repo_href = format!("/pulp/api/v3/repositories/{plugin_id}/{flavor}/{id}/");
-
     let mut payload = json!({});
     if let Some(desc) = form.description.as_deref() {
         let trimmed = desc.trim();
@@ -1153,6 +1262,7 @@ pub async fn update_repository_submit(
         payload["remote"] = if trimmed.is_empty() {
             Value::Null
         } else {
+            validate_repository_remote(&state, &user, &plugin_id, &flavor, trimmed, true).await?;
             json!(trimmed)
         };
     }
@@ -1171,6 +1281,13 @@ pub async fn update_repository_submit(
         payload["autopublish"] = json!(auto);
     }
 
+    let repo_path = format!(
+        "repositories/{}/{}/{}/",
+        urlencoding::encode(&plugin_id),
+        urlencoding::encode(&flavor),
+        urlencoding::encode(&id),
+    );
+    let repo_href = PulpClient::api_href(user.domain_opt(), &repo_path, state.pulp.domains_enabled().await);
     state.pulp.update_repository(&repo_href, &payload, &auth).await?;
     record_audit_bg(&state, &user, "repo:update", &repo_href, "ok", None).await;
     Ok(Redirect::to(&format!(

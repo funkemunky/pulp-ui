@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, LOCATION, SET_COOKIE, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -50,6 +50,7 @@ struct MockPulpState {
     group_users: HashMap<String, Vec<String>>,
     roles: Vec<Value>,
     repos: Vec<Value>,
+    remotes: Vec<Value>,
     distributions: Vec<Value>,
     artifacts: Vec<Value>,
     content_units: Vec<Value>,
@@ -222,8 +223,17 @@ async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
         .route("/pulp/api/v3/uploads/{id}/commit/", post(mock_commit_upload))
         .route(
             "/pulp/api/v3/remotes/{plugin}/{flavor}/",
-            get(mock_empty_page).post(mock_create_remote),
+            get(mock_list_remotes).post(mock_create_remote),
         )
+        .route("/pulp/api/v3/remotes/{plugin}/{flavor}/{id}/", get(mock_get_remote))
+        .route("/pulp/team/api/v3/remotes/{plugin}/{flavor}/", get(mock_list_remotes))
+        .route("/pulp/team/api/v3/remotes/{plugin}/{flavor}/{id}/", get(mock_get_remote))
+        .route("/pulp/team/api/v3/repositories/{plugin}/{flavor}/", post(mock_create_repo))
+        .route(
+            "/pulp/team/api/v3/repositories/{plugin}/{flavor}/{id}/",
+            get(mock_get_repo).patch(mock_patch_repo),
+        )
+        .route("/pulp/team/api/v3/repositories/{plugin}/{flavor}/{id}/sync/", post(mock_sync_repo))
         .route("/pulp/api/v3/tasks/", get(mock_list_tasks))
         .route("/pulp/api/v3/tasks/{id}/", get(mock_get_task))
         .route("/pulp/api/v3/domains/", get(mock_empty_page))
@@ -240,6 +250,28 @@ async fn start_mock_pulp() -> (String, Arc<Mutex<MockPulpState>>) {
     });
 
     (base_url, state)
+}
+
+async fn mock_list_remotes(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    OriginalUri(uri): OriginalUri,
+) -> Json<Value> {
+    let st = s.lock().unwrap();
+    let results: Vec<_> = st.remotes.iter().filter(|remote| {
+        remote["pulp_href"].as_str().is_some_and(|href| href.starts_with(uri.path()))
+    }).collect();
+    Json(json!({ "count": results.len(), "results": results }))
+}
+
+async fn mock_get_remote(
+    State(s): State<Arc<Mutex<MockPulpState>>>,
+    OriginalUri(uri): OriginalUri,
+) -> Response {
+    let st = s.lock().unwrap();
+    match st.remotes.iter().find(|remote| remote["pulp_href"] == uri.path()) {
+        Some(remote) => Json(remote).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn mock_create_remote(
@@ -310,7 +342,9 @@ async fn mock_openapi(State(s): State<Arc<Mutex<MockPulpState>>>) -> Response {
     Json(json!({
         "paths": {
             "/pulp/api/v3/repositories/custompkg/custom/": {},
-            "/pulp/api/v3/content/custompkg/items/": {}
+            "/pulp/api/v3/remotes/custompkg/source/": {},
+            "/pulp/api/v3/content/custompkg/items/": {},
+            "/pulp/api/v3/remotes/container/pull-through/": {}
         }
     }))
     .into_response()
@@ -578,14 +612,14 @@ async fn mock_list_repos(
 
 async fn mock_create_repo(
     State(s): State<Arc<Mutex<MockPulpState>>>,
-    Path((plugin, flavor)): Path<(String, String)>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let mut st = s.lock().unwrap();
     record_headers(&mut st, &headers);
     let id = Uuid::new_v4().to_string();
-    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/");
+    let href = format!("{}{id}/", uri.path());
     body["pulp_href"] = json!(href);
     body["latest_version_href"] = json!(format!("{href}versions/0/"));
     st.repos.push(body.clone());
@@ -594,11 +628,10 @@ async fn mock_create_repo(
 
 async fn mock_get_repo(
     State(s): State<Arc<Mutex<MockPulpState>>>,
-    Path((plugin, flavor, id)): Path<(String, String, String)>,
+    OriginalUri(uri): OriginalUri,
 ) -> Response {
     let st = s.lock().unwrap();
-    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/");
-    if let Some(r) = st.repos.iter().find(|r| r.get("pulp_href").and_then(Value::as_str) == Some(&href)) {
+    if let Some(r) = st.repos.iter().find(|r| r["pulp_href"] == uri.path()) {
         (StatusCode::OK, Json(r.clone())).into_response()
     } else {
         StatusCode::NOT_FOUND.into_response()
@@ -607,12 +640,11 @@ async fn mock_get_repo(
 
 async fn mock_patch_repo(
     State(s): State<Arc<Mutex<MockPulpState>>>,
-    Path((plugin, flavor, id)): Path<(String, String, String)>,
+    OriginalUri(uri): OriginalUri,
     Json(patch): Json<Value>,
 ) -> Response {
     let mut st = s.lock().unwrap();
-    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/");
-    if let Some(r) = st.repos.iter_mut().find(|r| r.get("pulp_href").and_then(Value::as_str) == Some(&href)) {
+    if let Some(r) = st.repos.iter_mut().find(|r| r["pulp_href"] == uri.path()) {
         if let (Some(base), Some(p)) = (r.as_object_mut(), patch.as_object()) {
             for (k, v) in p {
                 base.insert(k.clone(), v.clone());
@@ -649,12 +681,12 @@ async fn mock_repo_versions(Path((plugin, flavor, id)): Path<(String, String, St
 
 async fn mock_sync_repo(
     State(s): State<Arc<Mutex<MockPulpState>>>,
-    Path((plugin, flavor, id)): Path<(String, String, String)>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
     let mut st = s.lock().unwrap();
-    let href = format!("/pulp/api/v3/repositories/{plugin}/{flavor}/{id}/");
+    let href = uri.path().strip_suffix("sync/").unwrap().to_string();
     if !st.repos.iter().any(|r| r.get("pulp_href").and_then(Value::as_str) == Some(&href)) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -3353,6 +3385,139 @@ async fn test_maven_sync_tab_pull_through_and_sync_guard() {
 }
 
 #[tokio::test]
+async fn test_repository_remote_compatibility_in_active_domain() {
+    let (pulp_url, pulp_state) = start_mock_pulp().await;
+    let mut cfg = Config::test_default(pulp_url, "http://pulp-ui.test:8080".into());
+    cfg.pulp_domains_enabled = Some(true);
+    cfg.pulp_default_domain = "team".into();
+    let mirror = "/pulp/team/api/v3/remotes/container/container/image/";
+    let pull_through = "/pulp/team/api/v3/remotes/container/pull-through/ghcr/";
+    let custom = "/pulp/team/api/v3/remotes/custompkg/source/source/";
+    let wrong_domain = "/pulp/api/v3/remotes/container/container/image/";
+    let missing = "/pulp/team/api/v3/remotes/container/container/deleted/";
+    let repo_href = "/pulp/team/api/v3/repositories/container/container/repo-mirror/";
+    let repo_path = "/repositories/container/container/repo-mirror";
+    {
+        let mut upstream = pulp_state.lock().unwrap();
+        upstream.remotes = [
+            (mirror, "ghcr-image"),
+            (pull_through, "ghcr"),
+            (custom, "custom-source"),
+            (wrong_domain, "other-domain"),
+        ].into_iter().map(|(href, name)| {
+            json!({ "pulp_href": href, "name": name, "url": "https://ghcr.io" })
+        }).collect();
+        upstream.repos.push(json!({ "pulp_href": repo_href, "name": "ghcr-mirror", "remote": mirror }));
+    }
+    let (app, state) = build_test_app(cfg).await;
+    let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
+    let get_html = async |path: String| {
+        let response = app.clone().oneshot(Request::get(path)
+            .header(COOKIE, &cookie).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+    };
+    let post = async |path: String, fields: String| {
+        app.clone().oneshot(Request::post(path)
+            .header(COOKIE, &cookie)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("_csrf={}&{fields}", urlencoding::encode(&csrf))))
+            .unwrap()).await.unwrap()
+    };
+    let create = |format: &str, remote: &str| {
+        format!("plugin_flavor={}&name=example&remote={}", urlencoding::encode(format), urlencoding::encode(remote))
+    };
+
+    let html = get_html("/repositories/new?plugin=container".into()).await;
+    let remote_select = html.split_once("id=\"remote\"").unwrap().1.split_once("</select>").unwrap().0;
+    assert!(remote_select.contains(mirror));
+    assert!(!remote_select.contains(custom));
+    assert!(!html.contains(pull_through));
+    assert!(!html.contains(wrong_domain));
+    assert!(html.contains("owner/image") && html.contains("pull-through distribution"));
+    let push_options = html.split_once("data-repository-remotes=\"container::container-push\"").unwrap()
+        .1.split_once("</template>").unwrap().0;
+    assert!(!push_options.contains("<option"));
+
+    let repo_count = pulp_state.lock().unwrap().repos.len();
+    for (format, remote) in [
+        ("container::container", pull_through),
+        ("container::container", custom),
+        ("container::container", wrong_domain),
+        ("container::container", missing),
+        ("container::container-push", mirror),
+    ] {
+        let response = post("/repositories/new".into(), create(format, remote)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{format}: {remote}");
+        if remote == pull_through {
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert!(String::from_utf8_lossy(&body).contains("owner/image"));
+        }
+    }
+    assert_eq!(pulp_state.lock().unwrap().repos.len(), repo_count);
+    for (format, remote) in [("container::container", mirror), ("custompkg::custom", custom), ("container::container-push", "")] {
+        let response = post("/repositories/new".into(), create(format, remote)).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{format}: {remote}");
+    }
+
+    for tab in ["settings", "sync"] {
+        let html = get_html(format!("{repo_path}?tab={tab}")).await;
+        assert!(html.contains(mirror));
+        assert!(!html.contains(pull_through));
+        assert!(!html.contains(custom));
+    }
+    let invalid_selection = format!("remote={}", urlencoding::encode(pull_through));
+    let response = post(format!("{repo_path}/update"), format!("description=unsaved&{invalid_selection}")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = post(format!("{repo_path}/sync"), invalid_selection.clone()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = post(format!("{repo_path}/schedules"), format!("template=nightly&{invalid_selection}")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(response.headers()[LOCATION].to_str().unwrap().contains("kind=error"));
+    assert!(state.store.list_sync_schedules_for_repo("container", "container", "repo-mirror").await.unwrap().is_empty());
+    {
+        let upstream = pulp_state.lock().unwrap();
+        assert!(upstream.sync_calls.is_empty());
+        let repo = upstream.repos.iter().find(|repo| repo["pulp_href"] == repo_href).unwrap();
+        assert_eq!(repo["remote"], mirror);
+        assert!(repo.get("description").is_none());
+    }
+
+    let response = post(format!("{repo_path}/sync"), "remote=".into()).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    {
+        let upstream = pulp_state.lock().unwrap();
+        assert_eq!(upstream.sync_calls.len(), 1);
+        assert_eq!(upstream.sync_calls[0].0, repo_href);
+        assert!(upstream.sync_calls[0].1.get("remote").is_none());
+    }
+    let response = post(format!("{repo_path}/schedules"), "template=nightly&remote=".into()).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let schedules = state.store.list_sync_schedules_for_repo("container", "container", "repo-mirror").await.unwrap();
+    assert_eq!(schedules.len(), 1);
+    assert_eq!(schedules[0].repo_href, repo_href);
+    assert!(schedules[0].remote_href.is_none());
+
+    {
+        let mut upstream = pulp_state.lock().unwrap();
+        let repo = upstream.repos.iter_mut().find(|repo| repo["pulp_href"] == repo_href).unwrap();
+        repo["remote"] = json!(pull_through);
+    }
+    let html = get_html(format!("{repo_path}?tab=settings")).await;
+    assert!(html.contains("Keep the current remote"));
+    assert!(!html.contains(pull_through));
+    let response = post(format!("{repo_path}/sync"), "remote=".into()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(pulp_state.lock().unwrap().sync_calls.len(), 1);
+
+    let response = post(format!("{repo_path}/update"), "remote=".into()).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let upstream = pulp_state.lock().unwrap();
+    let repo = upstream.repos.iter().find(|repo| repo["pulp_href"] == repo_href).unwrap();
+    assert!(repo["remote"].is_null());
+}
+
+#[tokio::test]
 async fn test_scheduled_sync_templates_and_runner() {
     use pulp_ui::pulp::{CronSchedule, ScheduledRunOutcome, SyncScheduler};
 
@@ -3365,6 +3530,9 @@ async fn test_scheduled_sync_templates_and_runner() {
     let (app, state) = build_test_app(cfg).await;
     let (cookie, csrf) = login_and_get_cookie_csrf(&app, &state).await;
     let remote = "/pulp/api/v3/remotes/file/file/rem-1/";
+    pulp_state.lock().unwrap().remotes.push(json!({
+        "pulp_href": remote, "name": "file-source", "url": "https://files.example"
+    }));
 
     let post_form = |uri: String, body: String| {
         Request::builder()

@@ -399,6 +399,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Initialize Nexus Upload Repository Picker & Maven Multi-Asset Upload Form
   initUploadRepoPicker();
   initMavenUploadForm();
+  initRepositoryForm();
   initRemoteForm();
   initSecurityRealmsForm();
   initCronScheduleForms();
@@ -825,6 +826,36 @@ function initUploadRepoPicker() {
 
   if (formatSel) formatSel.addEventListener("change", applyFilter);
   if (searchInput) searchInput.addEventListener("input", applyFilter);
+}
+
+function initRepositoryForm() {
+  const form = document.querySelector("[data-repository-form]");
+  if (!form) return;
+
+  const format = form.elements.namedItem("plugin_flavor");
+  const remote = form.elements.namedItem("remote");
+  const hosted = remote.options[0];
+  const choices = new Map(
+    Array.from(form.querySelectorAll("[data-repository-remotes]"), (template) => [
+      template.dataset.repositoryRemotes, template,
+    ])
+  );
+  const hints = form.querySelectorAll("[data-repository-remote-help]");
+
+  function updateRemoteChoices() {
+    const previous = remote.value;
+    const options = choices.get(format.value);
+    remote.replaceChildren(hosted);
+    if (options) remote.append(options.content.cloneNode(true));
+    remote.value = Array.from(remote.options).some((option) => option.value === previous) ? previous : "";
+    hints.forEach((hint) => {
+      hint.hidden = hint.dataset.repositoryRemoteHelp !== format.value;
+    });
+  }
+
+  format.addEventListener("change", updateRemoteChoices);
+  window.addEventListener("pageshow", updateRemoteChoices);
+  updateRemoteChoices();
 }
 
 function initRemoteForm() {
